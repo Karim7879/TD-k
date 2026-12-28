@@ -1,4 +1,4 @@
-# bot_listener.py — النسخة النهائية (قائمة واحدة + صلاحيات أدمن + إجماع)
+# bot_listener.py — قائمة واحدة + صلاحيات أدمن + إجماع
 import json
 import os
 import time
