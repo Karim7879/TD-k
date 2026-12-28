@@ -73,3 +73,8 @@ def build_signal_message(direction, entry, stop_loss, tp1, tp2, confidence, leve
 ⚠️ أداة آلية — ليست نصيحة مالية
 🕐 {datetime.now().strftime('%Y-%m-%d %H:%M')}
 """
+def send_news_summary():
+    """يرسل ملخص الأخبار إلى Telegram."""
+    from news_engine import build_news_message
+    msg = build_news_message()
+    return send_telegram_message(msg)
