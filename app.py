@@ -36,7 +36,7 @@ st.title("🥇 TD-K | منظومة تحليل الذهب المتكاملة")
 
 # إعدادات البوت
 BOT_TOKEN = "5813894886:AAH7LQZf_inydHBca1H7Yy7ZhCqxO-xgPFA"
-CHAT_ID = "" # ضع ID المحادثة هنا
+CHAT_ID = "5005669088" 
 
 def send_telegram_message(text):
     if not CHAT_ID: return False
