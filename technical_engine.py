@@ -52,12 +52,12 @@ def add_indicators(df):
 
     hl2 = (high + low) / 2
     atr10 = tr.ewm(alpha=1/10, adjust=False).mean()
-    fu = (hl2 + 3 * atr10).astype(float).values
-    fd = (hl2 - 3 * atr10).astype(float).values
-    cl = close.values
+    fu = (hl2 + 3 * atr10).astype(float).values.copy()
+    fd = (hl2 - 3 * atr10).astype(float).values.copy()
+    cl = close.values.copy()
     n = len(df)
-    st = np.zeros(n)
-    d = np.ones(n)
+    st = np.zeros(n, dtype=float)
+    d = np.ones(n, dtype=float)
     for i in range(1, n):
         if cl[i] > fu[i - 1]:
             d[i] = 1
