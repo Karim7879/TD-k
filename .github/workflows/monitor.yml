@@ -1,20 +1,23 @@
-name: TD-K Auto Monitor + Bot
+name: TD-K Monitor and Bot
 
 on:
   schedule:
     - cron: "*/15 * * * *"
+    - cron: "0 */4 * * *"
   workflow_dispatch:
-    inputs:
-      run_setup:
-        description: "Setup Bot Commands"
-        required: false
-        default: "no"
 
 jobs:
   monitor:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: tdk-state-${{ github.run_id }}
+          restore-keys: tdk-state-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -22,15 +25,6 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Setup bot
-        if: github.event.inputs.run_setup == 'yes'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          ADMIN_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GIST_ID: ${{ secrets.GIST_ID }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python setup_bot.py
       - name: Run monitor
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -39,11 +33,45 @@ jobs:
           GIST_ID: ${{ secrets.GIST_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python monitor.py
-      - name: Listen for bot commands
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: tdk-state-${{ github.run_id }}
+
+  bot:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 */4 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore bot state
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            bot_users.json
+            bot_last_update.json
+          key: tdk-bot-${{ github.run_id }}
+          restore-keys: tdk-bot-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run bot listener (5h25m real-time)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ADMIN_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GIST_ID: ${{ secrets.GIST_ID }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python bot_listener.py
+      - name: Save bot state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            bot_users.json
+            bot_last_update.json
+          key: tdk-bot-${{ github.run_id }}
