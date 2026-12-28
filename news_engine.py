@@ -1,10 +1,12 @@
-# news_engine.py — أخبار + AI (Groq) + VADER
+# news_engine.py — OpenRouter AI + VADER Fallback
 import json
 import os
+import re
 import time
 import requests
 import feedparser
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+from config import AI_PROVIDER, OPENROUTER_API_KEY, OPENROUTER_MODEL, GROQ_API_KEY, GEMINI_API_KEY
 
 FEEDS = [
     ("Kitco Gold", "https://www.kitco.com/rss/gold.xml"),
@@ -28,14 +30,38 @@ BEARISH_KW = [
 
 _NEWS_CACHE = {"t": 0, "res": None}
 
-def _groq_key():
-    try:
-        import streamlit as st
-        if hasattr(st, "secrets") and "GROQ_API_KEY" in st.secrets:
-            return str(st.secrets["GROQ_API_KEY"]).strip()
-    except Exception:
-        pass
-    return os.getenv("GROQ_API_KEY", "").strip()
+def _ai_config():
+    provider = (AI_PROVIDER or "openrouter").lower()
+    if provider == "groq" and GROQ_API_KEY:
+        return {
+            "url": "https://api.groq.com/openai/v1/chat/completions",
+            "key": GROQ_API_KEY,
+            "models": ["llama-3.3-70b-versatile"],
+            "name": "Groq",
+        }
+    if provider == "gemini" and GEMINI_API_KEY:
+        return {
+            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "key": GEMINI_API_KEY,
+            "models": ["gemini-2.0-flash"],
+            "name": "Gemini",
+        }
+    models = [
+        OPENROUTER_MODEL,
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "meta-llama/llama-3.1-8b-instruct:free",
+        "mistralai/mistral-7b-instruct:free",
+    ]
+    seen = []
+    for m in models:
+        if m and m not in seen:
+            seen.append(m)
+    return {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "key": OPENROUTER_API_KEY,
+        "models": seen,
+        "name": "OpenRouter",
+    }
 
 def fetch_all_news(limit_per_feed=6):
     all_news = []
@@ -66,39 +92,64 @@ def _fallback_vader(news_list):
     avg = total / len(results) if results else 0.0
     return results, avg, "VADER + كلمات مفتاحية"
 
+def _extract_json(text):
+    try:
+        return json.loads(text)
+    except Exception:
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except Exception:
+                pass
+    return None
+
 def _ai_analyze(news_list):
-    key = _groq_key()
-    if not key:
+    cfg = _ai_config()
+    if not cfg["key"]:
         return None
     titles = "\n".join(f"- {n['title']}" for n in news_list[:15])
     prompt = (
         "أنت كبير محللي الذهب والفوركس. حلل هذه العناوين وقيّم تأثيرها على الذهب XAUUSD "
-        "من -1 (سلبي جداً) إلى +1 (إيجابي جداً). أعد JSON فقط:\n"
+        "من -1 (سلبي جداً) إلى +1 (إيجابي جداً). أعد JSON فقط دون أي نص إضافي:\n"
         '{"score": 0.0, "summary_ar": "ملخص عربي سطرين", "drivers": ["عامل1","عامل2"]}\n\n'
         f"العناوين:\n{titles}"
     )
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"},
-            },
-            timeout=25,
-        )
-        r.raise_for_status()
-        data = json.loads(r.json()["choices"][0]["message"]["content"])
-        score = max(-1.0, min(1.0, float(data.get("score", 0))))
-        summary = data.get("summary_ar", "تحليل AI")
-        drivers = data.get("drivers", [])
-        analyzed = [{**n, "score": score} for n in news_list]
-        return analyzed, score, f"{summary} | {', '.join(drivers[:3])}"
-    except Exception as e:
-        print("Groq error:", e)
-        return None
+    headers = {
+        "Authorization": f"Bearer {cfg['key']}",
+        "Content-Type": "application/json",
+    }
+    if cfg["name"] == "OpenRouter":
+        headers["HTTP-Referer"] = "https://tdk-gold.streamlit.app"
+        headers["X-Title"] = "TD-K Gold"
+
+    for model in cfg["models"]:
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.1,
+        }
+        for use_json_mode in [True, False]:
+            try:
+                p = dict(payload)
+                if use_json_mode:
+                    p["response_format"] = {"type": "json_object"}
+                r = requests.post(cfg["url"], headers=headers, json=p, timeout=30)
+                if r.status_code != 200:
+                    print(f"{cfg['name']} [{model}] HTTP {r.status_code}")
+                    continue
+                content = r.json()["choices"][0]["message"]["content"]
+                data = _extract_json(content)
+                if not data:
+                    continue
+                score = max(-1.0, min(1.0, float(data.get("score", 0))))
+                summary = data.get("summary_ar", f"تحليل {cfg['name']}")
+                drivers = data.get("drivers", [])
+                analyzed = [{**n, "score": score} for n in news_list]
+                return analyzed, score, f"{summary} | {', '.join(drivers[:3])}"
+            except Exception as e:
+                print(f"{cfg['name']} error [{model}]: {e}")
+    return None
 
 def get_news_summary():
     now = time.time()
