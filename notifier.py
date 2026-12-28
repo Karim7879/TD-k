@@ -2,10 +2,11 @@
 import json
 import os
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_COOLDOWN_HOURS, GIST_ID, GITHUB_TOKEN
 
 STATE_FILE = "state.json"
+TZ_ALG = timezone(timedelta(hours=1))
 
 def _gist_url():
     return f"https://api.github.com/gists/{GIST_ID}"
@@ -15,14 +16,12 @@ def _load_state():
         try:
             r = requests.get(_gist_url(), timeout=10)
             if r.status_code == 200:
-                content = r.json()["files"]["tdk_state.json"]["content"]
-                return json.loads(content)
+                return json.loads(r.json()["files"]["tdk_state.json"]["content"])
         except Exception:
             pass
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, "r") as f:
-                return json.load(f)
+            return json.load(open(STATE_FILE))
         except Exception:
             return {}
     return {}
@@ -40,8 +39,7 @@ def _save_state(state):
         except Exception:
             pass
     try:
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f)
+        json.dump(state, open(STATE_FILE, "w"))
     except Exception:
         pass
 
@@ -51,8 +49,7 @@ def can_send_signal(direction):
     if not last:
         return True
     try:
-        last_time = datetime.fromisoformat(last)
-        return datetime.now() - last_time > timedelta(hours=ALERT_COOLDOWN_HOURS)
+        return datetime.now() - datetime.fromisoformat(last) > timedelta(hours=ALERT_COOLDOWN_HOURS)
     except Exception:
         return True
 
@@ -76,6 +73,7 @@ def build_signal_message(direction, entry, stop_loss, tp1, tp2, confidence, leve
     emoji = "🟢" if direction == "buy" else "🔴"
     action = "شراء" if direction == "buy" else "بيع"
     reasons_text = "\n".join(f"• {r}" for r in reasons[:5]) if reasons else "—"
+    local_time = datetime.now(TZ_ALG).strftime("%Y-%m-%d %H:%M")
     return f"""
 {emoji} *TD-K إشارة {action}*
 ━━━━━━━━━━━━━━━━
@@ -91,5 +89,5 @@ def build_signal_message(direction, entry, stop_loss, tp1, tp2, confidence, leve
 {reasons_text}
 ━━━━━━━━━━━━━━━━
 ⚠️ أداة آلية — ليست نصيحة مالية
-🕐 {datetime.now().strftime('%Y-%m-%d %H:%M')}
+🕐 {local_time}
 """
