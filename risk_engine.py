@@ -1,28 +1,36 @@
-
-import numpy as np
-
+# risk_engine.py
 def kelly_fraction(win_rate, win_loss_ratio, fraction=0.25):
-    if win_loss_ratio <= 0: return 0.0
-    kelly = win_rate - (1 - win_rate) / win_loss_ratio
-    return max(0.0, kelly * fraction)
+    if win_loss_ratio <= 0:
+        return 0.0
+    k = win_rate - (1 - win_rate) / win_loss_ratio
+    return max(0.0, k * fraction)
 
 def build_trade_plan(entry, atr, direction, confidence, account_balance=10000, risk_pct=1.0):
-    sl_distance = 1.5 * atr
+    entry = float(entry)
+    atr = float(atr) if atr and float(atr) > 0 else entry * 0.003
+    sl_dist = 1.5 * atr
     if direction == "buy":
-        stop_loss, risk_per_unit = entry - sl_distance, sl_distance
-        tp1, tp2 = entry + 2 * risk_per_unit, entry + 3 * risk_per_unit
+        sl = entry - sl_dist
+        tp1 = entry + 2 * sl_dist
+        tp2 = entry + 3 * sl_dist
     else:
-        stop_loss, risk_per_unit = entry + sl_distance, sl_distance
-        tp1, tp2 = entry - 2 * risk_per_unit, entry - 3 * risk_per_unit
-    effective_risk_pct = risk_pct * 1.5 if confidence >= 80 else risk_pct if confidence >= 65 else risk_pct * 0.5
-    risk_amount = account_balance * (effective_risk_pct / 100)
-    position_units = risk_amount / risk_per_unit
+        sl = entry + sl_dist
+        tp1 = entry - 2 * sl_dist
+        tp2 = entry - 3 * sl_dist
+    eff = risk_pct * (1.5 if confidence >= 80 else 1.0 if confidence >= 65 else 0.5)
+    risk_amount = account_balance * eff / 100
+    units = risk_amount / sl_dist if sl_dist > 0 else 0.0
     leverage = "1:100" if confidence >= 80 else "1:50" if confidence >= 65 else "1:20"
-    win_rate_est, win_loss_ratio = confidence / 100.0, 2.0
-    kelly = kelly_fraction(win_rate_est, win_loss_ratio, fraction=0.25)
+    kelly = kelly_fraction(confidence / 100.0, 2.0, 0.25)
     return {
-        "entry": entry, "stop_loss": stop_loss, "take_profit_1": tp1, "take_profit_2": tp2,
-        "risk_reward_1": 2.0, "risk_reward_2": 3.0, "position_units": position_units,
-        "risk_amount": risk_amount, "leverage": leverage, "kelly_fraction": kelly,
-        "effective_risk_pct": effective_risk_pct
+        "entry": round(entry, 2),
+        "stop_loss": round(sl, 2),
+        "take_profit_1": round(tp1, 2),
+        "take_profit_2": round(tp2, 2),
+        "risk_per_unit": round(sl_dist, 2),
+        "position_units": round(units, 3),
+        "risk_amount": round(risk_amount, 2),
+        "leverage": leverage,
+        "kelly_fraction": round(kelly, 3),
+        "effective_risk_pct": round(eff, 2),
     }
