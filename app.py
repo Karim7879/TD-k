@@ -1,16 +1,13 @@
-
-# app.py — TD-K | Gold Analysis System (Final)
+# app.py — TD-K | Live Consensus Dashboard
 import streamlit as st
+import pandas as pd
 from datetime import datetime
+from streamlit_autorefresh import st_autorefresh
 from data_engine import get_all_timeframes
-from technical_engine import analyze_timeframe
-from sentiment_engine import get_sentiment
-from ml_engine import train_and_predict
-from risk_engine import build_trade_plan
-from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT, SIGNAL_THRESHOLD
-from notifier import send_telegram_message, build_signal_message, can_send_signal, mark_sent
+from consensus_engine import evaluate
+from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT
 
-st.set_page_config(page_title="TD-K | محلل الذهب", layout="wide", page_icon="🥇")
+st.set_page_config(page_title="TD-K | محلل الذهب الحي", layout="wide", page_icon="🥇")
 
 DISCLAIMER = """
 ## ⚠️ سياسة الاستخدام وإخلاء المسؤولية
@@ -41,123 +38,101 @@ if not st.session_state.accepted:
     st.caption("© TD-K — جميع الحقوق محفوظة.")
     st.stop()
 
-st.sidebar.header("⚙️ إعدادات الحساب")
-balance = st.sidebar.number_input("رصيد الحساب ($)", min_value=100, max_value=1_000_000, value=DEFAULT_BALANCE, step=500)
-risk_pct = st.sidebar.slider("نسبة المخاطرة لكل صفقة (%)", min_value=0.1, max_value=5.0, value=DEFAULT_RISK_PCT, step=0.1)
-auto_alert = st.sidebar.checkbox("🤖 إرسال الإشعارات تلقائيًا عند ظهور إشارة", value=True)
+st.sidebar.header("⚙️ التحكم")
+auto = st.sidebar.checkbox("🔄 تحديث تلقائي حي", value=True)
+interval = st.sidebar.selectbox("كل كم ثانية؟", [30, 60, 120, 300], index=1)
+balance = st.sidebar.number_input("رصيد الحساب ($)", 100, 1000000, DEFAULT_BALANCE, 500)
+risk_pct = st.sidebar.slider("نسبة المخاطرة لكل صفقة (%)", 0.1, 5.0, DEFAULT_RISK_PCT, 0.1)
 
-st.sidebar.divider()
-st.sidebar.caption("⚠️ أداة تحليل آلية — ليست نصيحة مالية")
-if st.sidebar.button("🔄 تحديث الآن"):
-    st.cache_data.clear()
-    st.rerun()
+if auto:
+    st_autorefresh(interval=interval * 1000, key="auto_refresh")
 
-st.title("🥇 TD-K | منظومة تحليل الذهب المتكاملة")
+@st.cache_data(ttl=45, show_spinner=False)
+def load_market():
+    return get_all_timeframes()
 
-with st.spinner("جلب البيانات متعددة الأطر..."):
-    data, fear_greed = get_all_timeframes()
+st.title("🥇 TD-K | منظومة الإجماع الحي")
+with st.spinner("جلب بيانات السوق الحية..."):
+    data, meta = load_market()
 
-tf_results = {}
-for tf, df in data.items():
-    if not df.empty and len(df) >= 50:
-        tf_results[tf] = analyze_timeframe(df)
+if meta.get("live_price"):
+    st.markdown(f"## 💵 XAU/USD: `{meta['live_price']:.2f}`")
+    c1, c2, c3 = st.columns(3)
+    c1.caption(f"🕐 وقت السعر اللحظي: {meta['live_time']}")
+    c2.caption(f"📡 المصدر: {meta['source']}")
+    c3.caption(f"🕯️ آخر شمعة 1h: {meta['last_candle_1h']} | خوف/طمع: {meta['fear_greed']} | DXY 5ي: {meta['dxy_change_5d']:+.2f}%")
+else:
+    st.error("تعذر جلب سعر لحظي موثوق حالياً. سيتم استخدام آخر شمعة متاحة.")
 
-if not tf_results:
-    st.error("لا توجد بيانات كافية. تحقق من الاتصال.")
+with st.spinner("تشغيل محرك الإجماع..."):
+    res = evaluate(data, meta, balance, risk_pct)
+
+if not res.get("ok"):
+    st.error(res.get("error", "خطأ في التحليل"))
     st.stop()
 
-st.subheader("1️⃣ محرك الاتجاه متعدد الأطر")
-weights = {"1d": 0.4, "4h": 0.3, "1h": 0.2, "15m": 0.1}
-mtf_score = 0
-for tf, w in weights.items():
-    if tf in tf_results:
-        s = tf_results[tf]["score"]
-        mtf_score += s * w
-        r = tf_results[tf]["regime"]
-        st.write(f"**{tf}**: {s:+.0f} | {r['trend']} | {r['volatility']} | ADX {r['adx']:.1f}")
-mtf_score = max(-100, min(100, mtf_score))
-
-st.subheader("2️⃣ محرك المشاعر الإخبارية ومؤشر الخوف/الطمع")
-sent = get_sentiment()
-sent_score = sent["score"] * 100
-fg_score = (fear_greed - 50) * 2
-combined_sentiment = 0.6 * sent_score + 0.4 * fg_score
-st.write(f"درجة مشاعر الأخبار: **{sent_score:+.0f}** | مؤشر الخوف والطمع: **{fear_greed}** | المشاعر المركبة: **{combined_sentiment:+.0f}**")
-st.caption(sent["reason"])
-with st.expander("عرض العناوين المحللة"):
-    for h in sent["headlines"][:10]:
-        st.write(f"- {h}")
-
-st.subheader("3️⃣ محرك التعلم الآلي المتقدم (Ensemble)")
-ml_score = 0
-if "1d" in data and not data["1d"].empty:
-    with st.spinner("تدريب النموذج..."):
-        ml = train_and_predict(data["1d"])
-    if ml:
-        ml_score = (ml["prob_up"] - 0.5) * 200
-        st.write(f"احتمالية الصعود: **{ml['prob_up']*100:.1f}%** | الدقة: {ml['accuracy']*100:.1f}% | الميزات: {ml['n_features']}")
-    else:
-        st.info("بيانات غير كافية لتدريب النموذج.")
-
-st.subheader("🎯 القرار النهائي (Confluence)")
-final_score = 0.4 * mtf_score + 0.3 * combined_sentiment + 0.3 * ml_score
-progress_value = float(min(1.0, max(0.0, (final_score + 100) / 200)))
-st.progress(progress_value)
-st.write(f"**النتيجة المركبة: {final_score:+.0f} / 100**")
-
-direction = None
-confidence = 0
-if final_score >= SIGNAL_THRESHOLD:
-    direction = "buy"
-    confidence = min(100, 50 + final_score * 0.5)
-    st.success(f"**إشارة: شراء** — الثقة: {confidence:.0f}%")
-elif final_score <= -SIGNAL_THRESHOLD:
-    direction = "sell"
-    confidence = min(100, 50 + abs(final_score) * 0.5)
-    st.error(f"**إشارة: بيع** — الثقة: {confidence:.0f}%")
+d = res["decision"]
+if d == "buy":
+    st.success(f"## 🟢 قرار: شراء — الثقة {res['confidence']:.0f}%")
+elif d == "sell":
+    st.error(f"## 🔴 قرار: بيع — الثقة {res['confidence']:.0f}%")
 else:
-    st.info("لا توجد إشارة واضحة. يُفضل الانتظار.")
+    st.info("## ⚪ قرار: انتظار")
 
-if direction:
-    latest = tf_results.get("1h", tf_results.get("1d"))["latest"]
-    entry, atr = float(latest["Close"]), float(latest["ATR"])
-    plan = build_trade_plan(entry, atr, direction, confidence, account_balance=balance, risk_pct=risk_pct)
+st.progress(float(min(1.0, max(0.0, (res["total"] + 100) / 200))))
+st.write(
+    f"**النتيجة الإجمالية:** {res['total']:+.0f}/100 | "
+    f"**وزن الاتفاق:** شراء {res['bull_weight']*100:.0f}% — بيع {res['bear_weight']*100:.0f}%"
+)
+if d == "wait":
+    st.caption(f"⏳ {res.get('reject', '')}")
 
-    st.subheader("📋 خطة الصفقة المقترحة")
+st.subheader("🤝 تصويت المحركات")
+rows = []
+for e in res["engines"]:
+    rows.append({
+        "المحرك": e["name"],
+        "النتيجة": f"{e['score']:+.0f}",
+        "الموقف": {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[e["stance"]],
+        "الوزن": f"{int(e['weight']*100)}%",
+    })
+st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+with st.expander("📊 تفاصيل تصويت المؤشرات (إجماع فني 4h+1h)"):
+    s = res["indicator_summary"]
+    st.write(f"صاعد: **{s['bull']}** | هابط: **{s['bear']}** | محايد: **{s['neutral']}** (من أصل {s['total']})")
+    if res["indicator_votes"]:
+        vrows = [{
+            "المؤشر": v["name"],
+            "التصويت": "🟢 صاعد" if v["vote"] > 0 else ("🔴 هابط" if v["vote"] < 0 else "⚪ محايد"),
+            "السبب": v["reason"],
+        } for v in res["indicator_votes"]]
+        st.dataframe(pd.DataFrame(vrows), hide_index=True, use_container_width=True)
+
+with st.expander("⏱️ الأطر الزمنية"):
+    for l in res["mtf_lines"]:
+        st.write("• " + l)
+
+if res.get("plan"):
+    p = res["plan"]
+    st.subheader("📋 خطة الصفقة")
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("الدخول", f"{plan['entry']:.2f}")
-    c2.metric("وقف الخسارة", f"{plan['stop_loss']:.2f}")
-    c3.metric("الهدف 1 (1:2)", f"{plan['take_profit_1']:.2f}")
-    c4.metric("الهدف 2 (1:3)", f"{plan['take_profit_2']:.2f}")
-    c5.metric("الرافعة", plan["leverage"])
-    st.caption(f"حجم المركز: {plan['position_units']:.2f} أونصة | المخاطرة: ${plan['risk_amount']:.0f} ({plan['effective_risk_pct']:.1f}%) | كيلي: {plan['kelly_fraction']*100:.1f}%")
+    c1.metric("الدخول", f"{p['entry']:.2f}")
+    c2.metric("وقف الخسارة", f"{p['stop_loss']:.2f}")
+    c3.metric("الهدف 1 (1:2)", f"{p['take_profit_1']:.2f}")
+    c4.metric("الهدف 2 (1:3)", f"{p['take_profit_2']:.2f}")
+    c5.metric("الرافعة", p["leverage"])
+    st.caption(
+        f"حجم المركز: {p['position_units']:.3f} أونصة | المخاطرة: ${p['risk_amount']:.0f} "
+        f"({p['effective_risk_pct']:.1f}%) | كيلي: {p['kelly_fraction']*100:.1f}%"
+    )
 
-    reasons = tf_results.get("1h", tf_results.get("1d"))["reasons"]
+st.subheader("📰 أخبار وذكاء اصطناعي")
+sent = res["news"]
+st.write(f"المشاعر: **{sent['avg']:+.2f}** — {sent.get('reason', '-')}")
+for h in sent.get("bullish", [])[:5]:
+    st.write(f"🟢 {h['title']} [{h['source']}]")
+for h in sent.get("bearish", [])[:5]:
+    st.write(f"🔴 {h['title']} [{h['source']}]")
 
-    if auto_alert and can_send_signal(direction):
-        msg = build_signal_message(
-            direction, plan["entry"], plan["stop_loss"],
-            plan["take_profit_1"], plan["take_profit_2"],
-            confidence, plan["leverage"], final_score, reasons
-        )
-        ok, status = send_telegram_message(msg)
-        if ok:
-            mark_sent(direction)
-            st.success("📤 تم إرسال الإشعار تلقائيًا إلى Telegram")
-        else:
-            st.warning(f"⚠️ فشل إرسال الإشعار: {status}")
-
-    if st.button("📤 إرسال الإشعار إلى Telegram الآن"):
-        msg = build_signal_message(
-            direction, plan["entry"], plan["stop_loss"],
-            plan["take_profit_1"], plan["take_profit_2"],
-            confidence, plan["leverage"], final_score, reasons
-        )
-        ok, status = send_telegram_message(msg)
-        if ok:
-            st.success("✅ تم إرسال الإشعار!")
-        else:
-            st.warning(f"فشل: {status}")
-
-st.caption("⚠️ أداة تحليل آلية — ليست نصيحة مالية. إدارة المخاطر مسؤوليتك.")
-st.caption(f"آخر تحديث: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+st.caption(f"⚠️ تحليل آلي — ليست نصيحة مالية. آخر تحديث للصفحة: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
