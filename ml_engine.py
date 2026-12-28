@@ -11,13 +11,17 @@ def build_features(df):
     df = df.copy()
     if "Volume" not in df.columns:
         df["Volume"] = 1.0
-    close, high, low = df["Close"].astype(float), df["High"].astype(float), df["Low"].astype(float)
+    close = df["Close"].astype(float)
+    high = df["High"].astype(float)
+    low = df["Low"].astype(float)
+
     for lag in [1, 2, 3, 5, 10, 20]:
         df[f"ret_{lag}d"] = close.pct_change(lag)
     df["vol_20d"] = close.pct_change().rolling(20).std()
     for p in [20, 50, 200]:
         ema = close.ewm(span=p).mean()
         df[f"dist_ema_{p}"] = (close - ema) / ema
+
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
@@ -25,7 +29,12 @@ def build_features(df):
     df["macd"] = close.ewm(span=12).mean() - close.ewm(span=26).mean()
     df["macd_signal"] = df["macd"].ewm(span=9).mean()
     df["macd_hist"] = df["macd"] - df["macd_signal"]
-    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+
+    tr = pd.concat([
+        high - low,
+        (high - close.shift()).abs(),
+        (low - close.shift()).abs()
+    ], axis=1).max(axis=1)
     df["atr"] = tr.ewm(alpha=1/14, adjust=False).mean()
     df["atr_pct"] = df["atr"] / close
     df["hl_range"] = (high - low) / close
@@ -49,8 +58,10 @@ def train_and_predict(df):
     X = data[feature_cols].values
     y = data["target"].values
     split = int(len(X) * 0.8)
-    X_train, X_test = X[:split], X[split:]
-    y_train, y_test = y[:split], y[split:]
+    X_train = X[:split]
+    X_test = X[split:]
+    y_train = y[:split]
+    y_test = y[split:]
     scaler = StandardScaler()
     X_train_sc = scaler.fit_transform(X_train)
     X_test_sc = scaler.transform(X_test)
