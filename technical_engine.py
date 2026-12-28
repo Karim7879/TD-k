@@ -5,7 +5,9 @@ import numpy as np
 def add_indicators(df):
     if "Volume" not in df.columns:
         df["Volume"] = 1.0
-    close, high, low = df["Close"].astype(float), df["High"].astype(float), df["Low"].astype(float)
+    close = df["Close"].astype(float)
+    high = df["High"].astype(float)
+    low = df["Low"].astype(float)
 
     for p in [20, 50, 200]:
         df[f"EMA_{p}"] = close.ewm(span=p, adjust=False).mean()
@@ -18,18 +20,26 @@ def add_indicators(df):
     df["MACD"] = close.ewm(span=12).mean() - close.ewm(span=26).mean()
     df["MACD_Signal"] = df["MACD"].ewm(span=9).mean()
 
-    low14, high14 = low.rolling(14).min(), high.rolling(14).max()
+    low14 = low.rolling(14).min()
+    high14 = high.rolling(14).max()
     df["Stoch_K"] = 100 * (close - low14) / (high14 - low14).replace(0, np.nan)
     df["Stoch_D"] = df["Stoch_K"].rolling(3).mean()
 
-    sma20, std20 = close.rolling(20).mean(), close.rolling(20).std()
-    df["BB_Upper"], df["BB_Lower"] = sma20 + 2 * std20, sma20 - 2 * std20
+    sma20 = close.rolling(20).mean()
+    std20 = close.rolling(20).std()
+    df["BB_Upper"] = sma20 + 2 * std20
+    df["BB_Lower"] = sma20 - 2 * std20
     df["BB_Width"] = (df["BB_Upper"] - df["BB_Lower"]) / sma20
 
-    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+    tr = pd.concat([
+        high - low,
+        (high - close.shift()).abs(),
+        (low - close.shift()).abs()
+    ], axis=1).max(axis=1)
     df["ATR"] = tr.ewm(alpha=1/14, adjust=False).mean()
 
-    up, down = high.diff(), -low.diff()
+    up = high.diff()
+    down = -low.diff()
     plus_dm = np.where((up > down) & (up > 0), up, 0.0)
     minus_dm = np.where((down > up) & (down > 0), down, 0.0)
     tr_s = tr.ewm(alpha=1/14, adjust=False).mean()
@@ -37,7 +47,8 @@ def add_indicators(df):
     mdi = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr_s
     dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
     df["ADX"] = dx.ewm(alpha=1/14, adjust=False).mean()
-    df["+DI"], df["-DI"] = pdi, mdi
+    df["+DI"] = pdi
+    df["-DI"] = mdi
 
     hl2 = (high + low) / 2
     atr10 = tr.ewm(alpha=1/10, adjust=False).mean()
@@ -78,7 +89,10 @@ def add_indicators(df):
     return df
 
 def detect_candles(df):
-    o, h, l, c = df["Open"], df["High"], df["Low"], df["Close"]
+    o = df["Open"]
+    h = df["High"]
+    l = df["Low"]
+    c = df["Close"]
     body = (c - o).abs()
     upper = h - pd.concat([o, c], axis=1).max(axis=1)
     lower = pd.concat([o, c], axis=1).min(axis=1) - l
@@ -129,29 +143,36 @@ def indicator_votes(df):
         else:
             votes.append({"name": name, "vote": 0, "reason": neutral})
 
-    e20, e50, e200 = f(latest.get("EMA_20")), f(latest.get("EMA_50")), f(latest.get("EMA_200"))
+    e20 = f(latest.get("EMA_20"))
+    e50 = f(latest.get("EMA_50"))
+    e200 = f(latest.get("EMA_200"))
     add("اتجاه المتوسطات 20/50/200", e20 > e50 > e200, e20 < e50 < e200, "ترتيب صاعد", "ترتيب هابط")
 
-    macd, sig = f(latest.get("MACD")), f(latest.get("MACD_Signal"))
+    macd = f(latest.get("MACD"))
+    sig = f(latest.get("MACD_Signal"))
     add("MACD", macd > sig, macd < sig, "فوق خط الإشارة", "تحت خط الإشارة")
 
     rsi = f(latest.get("RSI"))
     add("RSI(14)", rsi >= 55, rsi <= 45, f"{rsi:.1f} زخم إيجابي", f"{rsi:.1f} زخم سلبي", f"{rsi:.1f} محايد")
 
-    k, dd = f(latest.get("Stoch_K")), f(latest.get("Stoch_D"))
+    k = f(latest.get("Stoch_K"))
+    dd = f(latest.get("Stoch_D"))
     add("Stochastic", (k > dd and k < 80) or k <= 20, (k < dd and k > 20) or k >= 80, "تقاطع صاعد/تشبع بيعي", "تقاطع هابط/تشبع شرائي")
 
     close = f(latest.get("Close"))
     mid = (f(latest.get("BB_Upper")) + f(latest.get("BB_Lower"))) / 2
     add("Bollinger", close > mid, close < mid, "فوق الوسط", "تحت الوسط")
 
-    adx, pdi, mdi = f(latest.get("ADX")), f(latest.get("+DI")), f(latest.get("-DI"))
+    adx = f(latest.get("ADX"))
+    pdi = f(latest.get("+DI"))
+    mdi = f(latest.get("-DI"))
     add("ADX/DI", adx > 20 and pdi > mdi, adx > 20 and mdi > pdi, f"ADX {adx:.1f} +DI غالب", f"ADX {adx:.1f} -DI غالب", "اتجاه ضعيف/عرضي")
 
     stdir = f(latest.get("ST_Dir"))
     add("Supertrend", stdir == 1, stdir == -1, "صاعد", "هابط")
 
-    kij, ten = f(latest.get("Kijun")), f(latest.get("Tenkan"))
+    kij = f(latest.get("Kijun"))
+    ten = f(latest.get("Tenkan"))
     add("Ichimoku", close > kij and ten > kij, close < kij and ten < kij, "فوق كيجون", "تحت كيجون", "متذبذب")
 
     vwap = f(latest.get("VWAP"))
