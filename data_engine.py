@@ -1,4 +1,4 @@
-# data_engine.py
+# data_engine.py — سعر لحظي حقيقي + شموع متعددة الأطر + DXY + خوف/طمع
 import time
 import requests
 import pandas as pd
