@@ -1,14 +1,55 @@
-# monitor.py
-from datetime import datetime, timedelta
-import json, os
+# monitor.py — مراقبة كل 5 دقائق + تتبع الصفقات + أخبار كل 3 ساعات
+from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
-from technical_engine import analyze_timeframe
-from sentiment_engine import get_sentiment
-from ml_engine import train_and_predict
-from risk_engine import build_trade_plan
-from notifier import send_telegram_message, build_signal_message, can_send_signal, mark_sent, _load_state, _save_state
+from consensus_engine import evaluate, format_scan_message
+from notifier import send_telegram_message, can_send_signal, mark_sent, _load_state, _save_state
 
-SIGNAL_THRESHOLD = 25
+TZ = timezone(timedelta(hours=1))
+
+def now_alg():
+    return datetime.now(TZ)
+
+def track_active(live_price):
+    state = _load_state()
+    active = state.get("active_signals", [])
+    if not active or not live_price:
+        return
+    remaining = []
+    for sig in active:
+        d = sig["direction"]
+        hit = None
+        if d == "buy":
+            if live_price <= sig["sl"]:
+                hit = f"🛑 ضرب وقف الخسارة ({sig['sl']:.2f})"
+            elif live_price >= sig["tp2"] and not sig.get("tp2_hit"):
+                hit = f"🏆 تحقق الهدف الثاني ({sig['tp2']:.2f})"
+                sig["tp2_hit"] = True
+            elif live_price >= sig["tp1"] and not sig.get("tp1_hit"):
+                hit = f"🎯 تحقق الهدف الأول ({sig['tp1']:.2f})"
+                sig["tp1_hit"] = True
+        else:
+            if live_price >= sig["sl"]:
+                hit = f"🛑 ضرب وقف الخسارة ({sig['sl']:.2f})"
+            elif live_price <= sig["tp2"] and not sig.get("tp2_hit"):
+                hit = f"🏆 تحقق الهدف الثاني ({sig['tp2']:.2f})"
+                sig["tp2_hit"] = True
+            elif live_price <= sig["tp1"] and not sig.get("tp1_hit"):
+                hit = f"🎯 تحقق الهدف الأول ({sig['tp1']:.2f})"
+                sig["tp1_hit"] = True
+        if hit:
+            send_telegram_message(
+                f"📢 *تحديث صفقة TD-K*\n{hit}\n💵 السعر الحالي: `{live_price:.2f}`\n🕐 {now_alg().strftime('%Y-%m-%d %H:%M')}"
+            )
+        expired = False
+        try:
+            expired = (now_alg() - datetime.fromisoformat(sig["time"])) > timedelta(hours=72)
+        except Exception:
+            pass
+        done = sig.get("tp2_hit") or (hit and "وقف" in hit) or expired
+        if not done:
+            remaining.append(sig)
+    state["active_signals"] = remaining[-5:]
+    _save_state(state)
 
 def should_send_news():
     state = _load_state()
@@ -20,44 +61,47 @@ def should_send_news():
     except Exception:
         return True
 
-def mark_news_sent():
+def mark_news():
     state = _load_state()
     state["last_news"] = datetime.now().isoformat()
     _save_state(state)
 
 def run_once():
-    data, fear_greed = get_all_timeframes()
-    tf_results = {tf: analyze_timeframe(df) for tf, df in data.items() if not df.empty and len(df) >= 50}
-    if not tf_results:
-        print("لا توجد بيانات"); return
-    weights = {"1d": 0.4, "4h": 0.3, "1h": 0.2, "15m": 0.1}
-    mtf = max(-100, min(100, sum(tf_results[tf]["score"] * w for tf, w in weights.items() if tf in tf_results)))
-    sent = get_sentiment()
-    combined = 0.6 * (sent["score"] * 100) + 0.4 * ((fear_greed - 50) * 2)
-    ml_score = 0
-    if "1d" in data and not data["1d"].empty:
-        ml = train_and_predict(data["1d"])
-        if ml: ml_score = (ml["prob_up"] - 0.5) * 200
-    final = 0.4 * mtf + 0.3 * combined + 0.3 * ml_score
-    print(f"[{datetime.now()}] Final: {final:+.1f}")
+    data, meta = get_all_timeframes()
+    live = meta.get("live_price")
+    print(f"[{now_alg()}] live={live} src={meta.get('source')}")
+    track_active(live)
 
-    direction, confidence = None, 0
-    if final >= SIGNAL_THRESHOLD:
-        direction, confidence = "buy", min(100, 50 + final * 0.5)
-    elif final <= -SIGNAL_THRESHOLD:
-        direction, confidence = "sell", min(100, 50 + abs(final) * 0.5)
+    res = evaluate(data, meta)
+    if not res.get("ok"):
+        print("evaluate error:", res.get("error"))
+        return
 
-    if direction and can_send_signal(direction):
-        latest = tf_results.get("1h", tf_results.get("1d"))["latest"]
-        plan = build_trade_plan(float(latest["Close"]), float(latest["ATR"]), direction, confidence)
-        reasons = tf_results.get("1h", tf_results.get("1d"))["reasons"]
-        msg = build_signal_message(direction, plan["entry"], plan["stop_loss"], plan["take_profit_1"], plan["take_profit_2"], confidence, plan["leverage"], final, reasons)
+    print(f"[{now_alg()}] decision={res['decision']} total={res['total']} conf={res['confidence']}")
+
+    d = res["decision"]
+    if d != "wait" and can_send_signal(d):
+        msg = "🔔 *إشارة تلقائية TD-K*\n\n" + format_scan_message(res)
         ok, st = send_telegram_message(msg)
         if ok:
-            mark_sent(direction)
-            print("✅ إشارة مرسلة")
+            mark_sent(d)
+            state = _load_state()
+            p = res["plan"]
+            state.setdefault("active_signals", []).append({
+                "direction": d,
+                "entry": p["entry"],
+                "sl": p["stop_loss"],
+                "tp1": p["take_profit_1"],
+                "tp2": p["take_profit_2"],
+                "time": datetime.now().isoformat(),
+                "tp1_hit": False,
+                "tp2_hit": False,
+            })
+            state["active_signals"] = state["active_signals"][-5:]
+            _save_state(state)
+            print("✅ تم إرسال الإشارة وحفظها للمتابعة")
         else:
-            print("❌", st)
+            print("❌ فشل الإرسال:", st)
     else:
         print("لا توجد إشارة جديدة")
 
@@ -65,8 +109,8 @@ def run_once():
         from news_engine import build_news_message
         ok, st = send_telegram_message(build_news_message())
         if ok:
-            mark_news_sent()
-            print("✅ ملخص أخبار مرسل")
+            mark_news()
+            print("✅ تم إرسال ملخص الأخبار")
 
 if __name__ == "__main__":
     run_once()
