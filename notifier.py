@@ -2,11 +2,10 @@
 import json
 import os
 import requests
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERT_COOLDOWN_HOURS, GIST_ID, GITHUB_TOKEN
 
 STATE_FILE = "state.json"
-TZ_ALG = timezone(timedelta(hours=1))
 
 def _gist_url():
     return f"https://api.github.com/gists/{GIST_ID}"
@@ -63,31 +62,15 @@ def send_telegram_message(text, chat_id=None):
         return False, "لا يوجد توكن"
     target = chat_id or TELEGRAM_CHAT_ID
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {"chat_id": target, "text": text, "parse_mode": "Markdown"}
     try:
-        r = requests.post(url, json={"chat_id": target, "text": text, "parse_mode": "Markdown"}, timeout=10)
-        return (r.status_code == 200, "تم" if r.status_code == 200 else f"فشل: {r.status_code}")
+        r = requests.post(url, json=payload, timeout=15)
+        if r.status_code == 200:
+            return True, "تم"
+        payload.pop("parse_mode", None)
+        r2 = requests.post(url, json=payload, timeout=15)
+        if r2.status_code == 200:
+            return True, "تم (بدون تنسيق)"
+        return False, f"فشل: {r.status_code}"
     except Exception as e:
         return False, f"خطأ: {e}"
-
-def build_signal_message(direction, entry, stop_loss, tp1, tp2, confidence, leverage, final_score, reasons):
-    emoji = "🟢" if direction == "buy" else "🔴"
-    action = "شراء" if direction == "buy" else "بيع"
-    reasons_text = "\n".join(f"• {r}" for r in reasons[:5]) if reasons else "—"
-    local_time = datetime.now(TZ_ALG).strftime("%Y-%m-%d %H:%M")
-    return f"""
-{emoji} *TD-K إشارة {action}*
-━━━━━━━━━━━━━━━━
-💵 *الدخول:* `{entry:.2f}`
-🛑 *وقف الخسارة:* `{stop_loss:.2f}`
-🎯 *الهدف 1:* `{tp1:.2f}`
-🎯 *الهدف 2:* `{tp2:.2f}`
-⚡ *الرافعة:* {leverage}
-📊 *الثقة:* {confidence:.0f}%
-📈 *النتيجة:* {final_score:+.0f}/100
-
-*الأسباب:*
-{reasons_text}
-━━━━━━━━━━━━━━━━
-⚠️ أداة آلية — ليست نصيحة مالية
-🕐 {local_time}
-"""
