@@ -1,4 +1,3 @@
-
 streamlit
 pandas
 numpy
@@ -6,6 +5,5 @@ requests
 feedparser
 vaderSentiment
 yfinance
-xgboost
 scikit-learn
-python-telegram-bot
+streamlit-autorefresh
