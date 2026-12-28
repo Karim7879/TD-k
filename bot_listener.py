@@ -1,4 +1,4 @@
-# bot_listener.py — النسخة النهائية (زر قائمة واحد فقط بدون أزرار ثابتة)
+# bot_listener.py — النسخة النهائية (قائمة واحدة + صلاحيات أدمن + إجماع)
 import json
 import os
 import time
@@ -31,7 +31,6 @@ def delete_webhook():
     print("deleteWebhook:", res)
 
 def setup_commands():
-    # أوامر المستخدم العادي (تظهر في زر القائمة لديه)
     user_commands = [
         {"command": "start",   "description": "🚀 بدء وتنظيف الشاشة"},
         {"command": "scan",    "description": "🔍 تحليل السوق الكامل"},
@@ -42,7 +41,6 @@ def setup_commands():
     ]
     _api("setMyCommands", {"commands": user_commands})
 
-    # أوامر الأدمن فقط (تظهر في زر القائمة الخاص بك فقط)
     admin_commands = user_commands + [
         {"command": "status",   "description": "⚙️ حالة المنظومة (أدمن)"},
         {"command": "signal",   "description": "🎯 آخر إشارة (أدمن)"},
@@ -129,46 +127,16 @@ def answer_callback(cb_id):
     _api("answerCallbackQuery", {"callback_query_id": cb_id})
 
 def run_market_scan(chat_id):
-    send(chat_id, "⏳ جاري تحليل السوق الكامل... (قد يستغرق 30–60 ثانية)")
+    send(chat_id, "⏳ تحليل حي للسوق... (20–60 ثانية)")
     from data_engine import get_all_timeframes
-    from technical_engine import analyze_timeframe
-    from sentiment_engine import get_sentiment
-    from ml_engine import train_and_predict
-    from risk_engine import build_trade_plan
+    from consensus_engine import evaluate, format_scan_message
     try:
-        data, fear_greed = get_all_timeframes()
-        tf_results = {tf: analyze_timeframe(df) for tf, df in data.items() if not df.empty and len(df) >= 50}
-        if not tf_results:
-            send(chat_id, "❌ بيانات غير كافية حالياً")
+        data, meta = get_all_timeframes()
+        res = evaluate(data, meta)
+        if not res.get("ok"):
+            send(chat_id, f"❌ {res.get('error', 'بيانات غير كافية')}")
             return
-        weights = {"1d": 0.4, "4h": 0.3, "1h": 0.2, "15m": 0.1}
-        mtf = max(-100, min(100, sum(tf_results[tf]["score"] * w for tf, w in weights.items() if tf in tf_results)))
-        sent = get_sentiment()
-        combined = 0.6 * (sent["score"] * 100) + 0.4 * ((fear_greed - 50) * 2)
-        ml_score = 0
-        if "1d" in data and not data["1d"].empty:
-            ml = train_and_predict(data["1d"])
-            if ml:
-                ml_score = (ml["prob_up"] - 0.5) * 200
-        final = 0.4 * mtf + 0.3 * combined + 0.3 * ml_score
-        if final >= 25:
-            direction, confidence, header = "buy", min(100, 50 + final * 0.5), "🟢 إشارة شراء"
-        elif final <= -25:
-            direction, confidence, header = "sell", min(100, 50 + abs(final) * 0.5), "🔴 إشارة بيع"
-        else:
-            direction, confidence, header = None, 0, "⚪ لا توجد إشارة واضحة"
-        tf_summary = ""
-        for tf, w in weights.items():
-            if tf in tf_results:
-                r = tf_results[tf]["regime"]
-                tf_summary += f"• {tf}: {tf_results[tf]['score']:+.0f} | {r['trend']} | ADX {r['adx']:.1f}\n"
-        msg = f"{header}\n━━━━━━━━━━━━━━━━\n📊 النتيجة المركبة: {final:+.0f}/100\n💭 المشاعر: أخبار {sent['score']*100:+.0f} | خوف/طمع {fear_greed} | مركب {combined:+.0f}\n🤖 ML: احتمالية الصعود {(ml_score/2+50):.1f}%\n\n📈 الأطر:\n{tf_summary}"
-        if direction:
-            latest = tf_results.get("1h", tf_results.get("1d"))["latest"]
-            plan = build_trade_plan(float(latest["Close"]), float(latest["ATR"]), direction, confidence)
-            msg += f"━━━━━━━━━━━━━━━━\n💵 الدخول: {plan['entry']:.2f}\n🛑 وقف الخسارة: {plan['stop_loss']:.2f}\n🎯 الهدف 1: {plan['take_profit_1']:.2f}\n🎯 الهدف 2: {plan['take_profit_2']:.2f}\n⚡ الرافعة: {plan['leverage']}\n📊 الثقة: {confidence:.0f}%\n"
-        msg += f"\n⚠️ تحليل آلي — ليست نصيحة مالية\n🕐 {now_alg().strftime('%Y-%m-%d %H:%M')}"
-        send(chat_id, msg)
+        send(chat_id, format_scan_message(res))
     except Exception as e:
         send(chat_id, f"❌ خطأ أثناء التحليل: {e}")
 
@@ -229,21 +197,23 @@ def handle_command(text, chat_id, username=""):
     norm = raw.lower().lstrip("/")
     admin = _is_admin(chat_id)
 
-    # /start أو /help — يرسل remove_keyboard مرة واحدة لإزالة الأزرار القديمة
     if norm in ["start", "help", "❓ مساعدة", "مساعدة"]:
         if admin:
-            welcome = "👑 أهلاً بك يا أدمن TD-K\nالأزرار الثابتة أُزيلت لتوفير مساحة الرؤية.\nاضغط على زر **القائمة** بجانب الكتابة للوصول لكل الأوامر:\n/scan /news /price /status /signal /users /inbox"
+            welcome = "👑 أهلاً بك يا أدمن TD-K\nاضغط على زر *القائمة* بجانب الكتابة للوصول لكل الأوامر:\n/scan /news /price /status /signal /users /inbox"
         else:
-            welcome = "🥇 مرحباً بك في TD-K\nاضغط على زر **القائمة** بجانب الكتابة للاختيار من الأوامر:\n/scan /news /price /support"
+            welcome = "🥇 مرحباً بك في TD-K\nاضغط على زر *القائمة* بجانب الكتابة للاختيار من الأوامر:\n/scan /news /price /support"
         send(chat_id, welcome, remove_keyboard=True)
         return
 
     if norm in ["price", "💵 السعر الحالي"]:
         from data_engine import get_all_timeframes
-        data, _ = get_all_timeframes()
-        if "1h" in data and not data["1h"].empty:
+        data, meta = get_all_timeframes()
+        lp = meta.get("live_price")
+        if lp:
+            send(chat_id, f"💵 سعر الذهب الحالي: `{lp:.2f}` USD/oz\n🕐 {meta.get('live_time', '-')}\n📡 المصدر: {meta.get('source', '-')}")
+        elif "1h" in data and not data["1h"].empty:
             price = float(data["1h"]["Close"].iloc[-1])
-            send(chat_id, f"💵 سعر الذهب الحالي: {price:.2f} USD/oz\n🕐 {now_alg().strftime('%H:%M:%S')}")
+            send(chat_id, f"💵 آخر سعر متاح: `{price:.2f}` USD/oz\n🕐 {now_alg().strftime('%H:%M:%S')}")
         else:
             send(chat_id, "⚠️ لم يتم جلب السعر حالياً")
         return
@@ -261,7 +231,7 @@ def handle_command(text, chat_id, username=""):
         sup = _load_support()
         sup[str(chat_id)] = {"awaiting": True, "username": username}
         _save_support(sup)
-        send(chat_id, "📞 الدعم الفني\nاكتب رسالتك الآن وسيتم إرسالها إلى الإدارة فوراً.")
+        send(chat_id, "📞 *الدعم الفني*\nاكتب رسالتك الآن وسيتم إرسالها إلى الإدارة فوراً.")
         return
 
     if norm in ["scan", "🔍 تحليل السوق"]:
@@ -271,7 +241,6 @@ def handle_command(text, chat_id, username=""):
         run_market_scan(chat_id)
         return
 
-    # منع أوامر الأدمن على المستخدمين العاديين
     if norm in ["status", "⚙️ حالة المنظومة", "signal", "🎯 آخر إشارة", "users", "inbox", "ban", "unban", "restrict", "broadcast"]:
         if not admin:
             send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
@@ -296,7 +265,7 @@ def handle_command(text, chat_id, username=""):
         for uid, info in sup.items():
             if isinstance(info, dict) and info.get("msg"):
                 cnt += 1
-                lines.append(f"• `{uid}` (@{info.get('username','-')}): {info['msg']}")
+                lines.append(f"• `{uid}` (@{info.get('username', '-')}): {info['msg']}")
         send(chat_id, "\n".join(lines) if cnt else "لا توجد رسائل دعم.", remove_keyboard=False)
         return
 
@@ -367,7 +336,6 @@ def handle_command(text, chat_id, username=""):
         send(chat_id, f"✅ تم الإرسال إلى {sent} مستخدم.")
         return
 
-    # استقبال رسالة دعم من مستخدم
     sup = _load_support()
     if sup.get(str(chat_id), {}).get("awaiting"):
         sup[str(chat_id)] = {"awaiting": False, "username": username, "msg": raw, "time": now_alg().isoformat()}
@@ -377,7 +345,7 @@ def handle_command(text, chat_id, username=""):
         return
 
     if not admin:
-        send(chat_id, "❓ استخدم زر القائمة (القائمة) لاختيار أمر.")
+        send(chat_id, "❓ استخدم زر القائمة لاختيار أمر.")
         return
 
     send(chat_id, "❓ أمر غير معروف. اضغط على زر القائمة لرؤية الأوامر.")
