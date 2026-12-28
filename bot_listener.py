@@ -1,5 +1,4 @@
-
-# bot_listener.py — النسخة الكاملة النهائية
+# bot_listener.py — النسخة النهائية الكاملة
 import json
 import os
 import time
@@ -27,6 +26,7 @@ def _api(method, payload):
         return {}
 
 def delete_webhook():
+    # حذف أي Webhook نشط لضمان عمل getUpdates
     res = _api("deleteWebhook", {"drop_pending_updates": False})
     if res.get("ok"):
         print("✅ Webhook cleared (if any)")
