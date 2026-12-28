@@ -1,4 +1,4 @@
-# monitor.py — مراقبة كل 5 دقائق + تتبع الصفقات + أخبار كل 3 ساعات
+# monitor.py
 from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate, format_scan_message
