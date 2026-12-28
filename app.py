@@ -34,9 +34,8 @@ if not st.session_state.accepted:
 
 st.title("🥇 TD-K | منظومة تحليل الذهب المتكاملة")
 
-# إعدادات البوت
 BOT_TOKEN = "5813894886:AAH7LQZf_inydHBca1H7Yy7ZhCqxO-xgPFA"
-CHAT_ID = "5005669088" 
+CHAT_ID = "5005669088"
 
 def send_telegram_message(text):
     if not CHAT_ID: return False
@@ -71,7 +70,7 @@ mtf_score = max(-100, min(100, mtf_score))
 st.subheader("2️⃣ محرك المشاعر الإخبارية ومؤشر الخوف/الطمع")
 sent = get_sentiment()
 sent_score = sent["score"] * 100
-fg_score = (fear_greed - 50) * 2 # تحويل 0-100 إلى -100..100
+fg_score = (fear_greed - 50) * 2
 combined_sentiment = 0.6 * sent_score + 0.4 * fg_score
 st.write(f"درجة مشاعر الأخبار: **{sent_score:+.0f}** | مؤشر الخوف والطمع: **{fear_greed}** | المشاعر المركبة: **{combined_sentiment:+.0f}**")
 st.caption(sent["reason"])
@@ -90,7 +89,11 @@ if "1d" in data and not data["1d"].empty:
 
 st.subheader("🎯 القرار النهائي (Confluence)")
 final_score = 0.4 * mtf_score + 0.3 * combined_sentiment + 0.3 * ml_score
-st.progress(min(100, max(0, (final_score + 100) / 2)))
+
+# ✅ إصلاح شريط التقدم: قيمة float بين 0.0 و 1.0
+progress_value = float(min(1.0, max(0.0, (final_score + 100) / 200)))
+st.progress(progress_value)
+
 st.write(f"**النتيجة المركبة: {final_score:+.0f} / 100**")
 
 if final_score >= 25:
@@ -118,7 +121,6 @@ if direction:
     c5.metric("الرافعة", plan["leverage"])
     st.caption(f"حجم المركز: {plan['position_units']:.2f} أونصة | المخاطرة: ${plan['risk_amount']:.0f} | كيلي: {plan['kelly_fraction']*100:.1f}%")
     
-    # إشعار تليغرام
     if st.button("📤 إرسال الإشارة إلى Telegram"):
         msg = f"🥇 *TD-K إشارة {direction.upper()}*\nالسعر: {plan['entry']:.2f}\nوقف: {plan['stop_loss']:.2f}\nهدف1: {plan['take_profit_1']:.2f}\nهدف2: {plan['take_profit_2']:.2f}\nالثقة: {confidence:.0f}%\nالرافعة: {plan['leverage']}"
         if send_telegram_message(msg): st.success("تم إرسال الإشعار!")
