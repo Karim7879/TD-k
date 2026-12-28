@@ -8,3 +8,4 @@ vaderSentiment
 yfinance
 xgboost
 scikit-learn
+python-telegram-bot
