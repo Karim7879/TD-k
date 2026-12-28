@@ -1,5 +1,25 @@
 
 # monitor.py — المراقبة التلقائية 24/7
+from datetime import datetime, timedelta
+import json, os
+
+NEWS_STATE = "news_state.json"
+
+def should_send_news():
+    """يرسل ملخص الأخبار كل 3 ساعات."""
+    if os.path.exists(NEWS_STATE):
+        try:
+            with open(NEWS_STATE) as f:
+                last = json.load(f).get("last_news")
+            if last and datetime.now() - datetime.fromisoformat(last) < timedelta(hours=3):
+                return False
+        except Exception:
+            pass
+    return True
+
+def mark_news_sent():
+    with open(NEWS_STATE, "w") as f:
+        json.dump({"last_news": datetime.now().isoformat()}, f)
 from datetime import datetime
 from data_engine import get_all_timeframes
 from technical_engine import analyze_timeframe
