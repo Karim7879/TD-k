@@ -1,12 +1,19 @@
-
 # monitor.py — المراقبة التلقائية 24/7
 from datetime import datetime, timedelta
-import json, os
+import json
+import os
 
+from data_engine import get_all_timeframes
+from technical_engine import analyze_timeframe
+from sentiment_engine import get_sentiment
+from ml_engine import train_and_predict
+from risk_engine import build_trade_plan
+from notifier import send_telegram_message, build_signal_message, can_send_signal, mark_sent
+
+SIGNAL_THRESHOLD = 25
 NEWS_STATE = "news_state.json"
 
 def should_send_news():
-    """يرسل ملخص الأخبار كل 3 ساعات."""
     if os.path.exists(NEWS_STATE):
         try:
             with open(NEWS_STATE) as f:
@@ -20,15 +27,6 @@ def should_send_news():
 def mark_news_sent():
     with open(NEWS_STATE, "w") as f:
         json.dump({"last_news": datetime.now().isoformat()}, f)
-from datetime import datetime
-from data_engine import get_all_timeframes
-from technical_engine import analyze_timeframe
-from sentiment_engine import get_sentiment
-from ml_engine import train_and_predict
-from risk_engine import build_trade_plan
-from notifier import send_telegram_message, build_signal_message, can_send_signal, mark_sent
-
-SIGNAL_THRESHOLD = 25
 
 def run_once():
     data, fear_greed = get_all_timeframes()
@@ -53,6 +51,7 @@ def run_once():
     print(f"[{datetime.now()}] Final score: {final_score:+.1f}")
 
     direction = None
+    confidence = 0
     if final_score >= SIGNAL_THRESHOLD:
         direction, confidence = "buy", min(100, 50 + final_score * 0.5)
     elif final_score <= -SIGNAL_THRESHOLD:
@@ -62,7 +61,11 @@ def run_once():
         latest = tf_results.get("1h", tf_results.get("1d"))["latest"]
         plan = build_trade_plan(float(latest["Close"]), float(latest["ATR"]), direction, confidence)
         reasons = tf_results.get("1h", tf_results.get("1d"))["reasons"]
-        msg = build_signal_message(direction, plan["entry"], plan["stop_loss"], plan["take_profit_1"], plan["take_profit_2"], confidence, plan["leverage"], final_score, reasons)
+        msg = build_signal_message(
+            direction, plan["entry"], plan["stop_loss"],
+            plan["take_profit_1"], plan["take_profit_2"],
+            confidence, plan["leverage"], final_score, reasons
+        )
         ok, status = send_telegram_message(msg)
         if ok:
             mark_sent(direction)
@@ -71,6 +74,17 @@ def run_once():
             print(f"❌ فشل: {status}")
     else:
         print("لا توجد إشارة جديدة")
+
+    # ============ إرسال ملخص الأخبار كل 3 ساعات ============
+    if should_send_news():
+        from news_engine import build_news_message
+        msg = build_news_message()
+        ok, status = send_telegram_message(msg)
+        if ok:
+            mark_news_sent()
+            print("✅ تم إرسال ملخص الأخبار")
+        else:
+            print(f"❌ فشل إرسال الأخبار: {status}")
 
 if __name__ == "__main__":
     run_once()
