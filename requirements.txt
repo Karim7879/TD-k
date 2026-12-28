@@ -6,3 +6,5 @@ requests
 feedparser
 vaderSentiment
 yfinance
+xgboost
+scikit-learn
