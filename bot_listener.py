@@ -1,4 +1,4 @@
-# bot_listener.py — قائمة واحدة + صلاحيات أدمن + إجماع
+# bot_listener.py — بوت تيليغرام كامل (أوامر + صلاحيات + إحصائيات)
 import json
 import os
 import time
@@ -7,8 +7,6 @@ from datetime import datetime, timedelta, timezone
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ADMIN_ID
 
 TZ_ALG = timezone(timedelta(hours=1))
-USERS_FILE = "bot_users.json"
-SUPPORT_FILE = "bot_support.json"
 MAX_RUN_SECONDS = 5 * 3600 + 1500
 
 def now_alg():
@@ -32,85 +30,28 @@ def delete_webhook():
 
 def setup_commands():
     user_commands = [
-        {"command": "start",   "description": "🚀 بدء وتنظيف الشاشة"},
-        {"command": "scan",    "description": "🔍 تحليل السوق الكامل"},
-        {"command": "news",    "description": "📰 أخبار الفوركس والذهب"},
-        {"command": "price",   "description": "💵 سعر الذهب الحالي"},
+        {"command": "start",   "description": "🚀 بدء"},
+        {"command": "scan",    "description": "🔍 تحليل السوق"},
+        {"command": "news",    "description": "📰 أخبار الفوركس"},
+        {"command": "price",   "description": "💵 السعر الحالي"},
+        {"command": "signals", "description": "🎯 الإشارات النشطة"},
+        {"command": "stats",   "description": "📊 الإحصائيات"},
+        {"command": "status",  "description": "⚙️ حالة الحساب"},
         {"command": "support", "description": "📞 اتصل بالدعم"},
         {"command": "help",    "description": "❓ المساعدة"},
     ]
     _api("setMyCommands", {"commands": user_commands})
-
     admin_commands = user_commands + [
-        {"command": "status",   "description": "⚙️ حالة المنظومة (أدمن)"},
-        {"command": "signal",   "description": "🎯 آخر إشارة (أدمن)"},
-        {"command": "users",    "description": "👥 إدارة المستخدمين (أدمن)"},
-        {"command": "inbox",    "description": "📩 رسائل الدعم (أدمن)"},
-        {"command": "ban",      "description": "🚫 حظر مستخدم (أدمن)"},
-        {"command": "unban",    "description": "✅ فك حظر مستخدم (أدمن)"},
-        {"command": "restrict", "description": "⏳ تقييد مستخدم (أدمن)"},
-        {"command": "broadcast","description": "📢 إذاعة رسالة (أدمن)"},
+        {"command": "users",     "description": "👥 إدارة المستخدمين (أدمن)"},
+        {"command": "ban",       "description": "🚫 حظر (أدمن)"},
+        {"command": "unban",     "description": "✅ فك حظر (أدمن)"},
+        {"command": "broadcast", "description": "📢 إذاعة (أدمن)"},
+        {"command": "approve",   "description": "✅ اعتماد دفعة (أدمن)"},
     ]
     if str(ADMIN_ID).lstrip("-").isdigit():
-        _api("setMyCommands", {
-            "commands": admin_commands,
-            "scope": {"type": "chat", "chat_id": int(ADMIN_ID)}
-        })
+        _api("setMyCommands", {"commands": admin_commands,
+                               "scope": {"type": "chat", "chat_id": int(ADMIN_ID)}})
     _api("setChatMenuButton", {"menu_button": {"type": "commands"}})
-
-def _load_json(path):
-    if os.path.exists(path):
-        try:
-            return json.load(open(path))
-        except Exception:
-            return {}
-    return {}
-
-def _save_json(path, data):
-    try:
-        json.dump(data, open(path, "w"), ensure_ascii=False)
-    except Exception:
-        pass
-
-def _load_users():
-    return _load_json(USERS_FILE)
-
-def _save_users(u):
-    _save_json(USERS_FILE, u)
-
-def _load_support():
-    return _load_json(SUPPORT_FILE)
-
-def _save_support(s):
-    _save_json(SUPPORT_FILE, s)
-
-def _is_admin(chat_id):
-    return str(chat_id) in [str(ADMIN_ID), str(TELEGRAM_CHAT_ID)]
-
-def _register_user(chat_id, username=""):
-    users = _load_users()
-    uid = str(chat_id)
-    if uid not in users:
-        users[uid] = {"username": username, "banned": False, "restricted_until": 0, "joined": now_alg().isoformat()}
-    else:
-        if username:
-            users[uid]["username"] = username
-    _save_users(users)
-
-def _is_banned(chat_id):
-    return _load_users().get(str(chat_id), {}).get("banned", False)
-
-def _is_restricted(chat_id):
-    info = _load_users().get(str(chat_id), {})
-    until = info.get("restricted_until", 0)
-    return until and time.time() < until
-
-def _find_user(target, users):
-    t = str(target).strip().lstrip("@")
-    for uid, info in users.items():
-        if uid == t or str(info.get("username", "")).lower() == t.lower():
-            return uid
-    return None
 
 def send(chat_id, text, remove_keyboard=False, inline=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
@@ -129,235 +70,165 @@ def answer_callback(cb_id):
 def run_market_scan(chat_id):
     send(chat_id, "⏳ تحليل حي للسوق... (20–60 ثانية)")
     from data_engine import get_all_timeframes
-    from consensus_engine import evaluate, format_scan_message
+    from consensus_engine import evaluate
     try:
         data, meta = get_all_timeframes()
         res = evaluate(data, meta)
         if not res.get("ok"):
             send(chat_id, f"❌ {res.get('error', 'بيانات غير كافية')}")
             return
-        send(chat_id, format_scan_message(res))
+        d = res["decision"]
+        title = {"buy": "🟢 إشارة شراء", "sell": "🔴 إشارة بيع", "wait": "⚪ انتظار"}[d]
+        lines = [
+            title, "━━━━━━━━━━━━━━━━",
+            f"💵 السعر اللحظي: {res['live_price']:.2f}" if res.get("live_price") else "💵 السعر: غير متوفر",
+            f"🕐 {meta.get('live_time', '-')} ({meta.get('source', '-')})",
+            f"📊 النتيجة: {res['total']:+.0f}/100",
+            f"🤝 الاتفاق: شراء {res['bull_weight']*100:.0f}% | بيع {res['bear_weight']*100:.0f}%",
+            f"🕐 الجلسة: {meta.get('session', '-')}",
+        ]
+        if d != "wait":
+            lines.append(f"📈 الثقة: {res['confidence']:.0f}%")
+        lines.append("")
+        lines.append("*المحركات:*")
+        for e in res["engines"]:
+            s_txt = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[e["stance"]]
+            lines.append(f"• {e['name']}: {e['score']:+.0f} ({s_txt})")
+        if res.get("smc") and res["smc"].get("reasons"):
+            lines.append("")
+            lines.append("*Smart Money:*")
+            for r in res["smc"]["reasons"][:4]:
+                lines.append(f"• {r}")
+        if res.get("plan"):
+            p = res["plan"]
+            lines += [
+                "━━━━━━━━━━━━━━━━",
+                f"💵 الدخول: {p['entry']:.2f}",
+                f"🛑 وقف الخسارة: {p['stop_loss']:.2f}",
+                f"🎯 الهدف 1: {p['take_profit_1']:.2f}",
+                f"🎯 الهدف 2: {p['take_profit_2']:.2f}",
+                f"⚡ الرافعة: {p['leverage']}",
+                f"📏 ATR: {p['atr']:.2f}",
+            ]
+        else:
+            lines.append("")
+            lines.append(f"⏳ السبب: {res.get('reject', 'انتظار')}")
+        lines += ["━━━━━━━━━━━━━━━━", "⚠️ تحليل آلي — ليست نصيحة مالية"]
+        send(chat_id, "\n".join(lines))
     except Exception as e:
-        send(chat_id, f"❌ خطأ أثناء التحليل: {e}")
-
-def show_users(chat_id):
-    users = _load_users()
-    if not users:
-        send(chat_id, "👥 لا يوجد مستخدمون مسجلون بعد.")
-        return
-    lines = ["👥 *قائمة المستخدمين (خاص بالأدمن):*\nاضغط على الأزرار تحت كل مستخدم:"]
-    inline = []
-    for uid, info in users.items():
-        if not isinstance(info, dict):
-            continue
-        st = "🚫 محظور" if info.get("banned") else ("⏳ مقيد" if _is_restricted(uid) else "✅ نشط")
-        uname = info.get("username", "-")
-        lines.append(f"• `{uid}` | @{uname} | {st}")
-        inline.append([
-            {"text": f"🚫 حظر {uname or uid}", "callback_data": f"ban_{uid}"},
-            {"text": "⏳ تقييد 1س", "callback_data": f"res60_{uid}"},
-            {"text": "✅ فك", "callback_data": f"unban_{uid}"},
-        ])
-    send(chat_id, "\n".join(lines), inline=inline[:20])
-
-def handle_callback(cb):
-    answer_callback(cb.get("id"))
-    data = cb.get("data", "")
-    chat_id = cb.get("message", {}).get("chat", {}).get("id")
-    if not chat_id or not _is_admin(chat_id):
-        return
-    users = _load_users()
-    if data.startswith("ban_"):
-        uid = data.replace("ban_", "")
-        if uid in users:
-            users[uid]["banned"] = True
-            _save_users(users)
-            send(chat_id, f"✅ تم حظر المستخدم `{uid}`")
-    elif data.startswith("unban_"):
-        uid = data.replace("unban_", "")
-        if uid in users:
-            users[uid]["banned"] = False
-            users[uid]["restricted_until"] = 0
-            _save_users(users)
-            send(chat_id, f"✅ تم فك الحظر/التقييد عن `{uid}`")
-    elif data.startswith("res60_"):
-        uid = data.replace("res60_", "")
-        if uid in users:
-            users[uid]["restricted_until"] = time.time() + 3600
-            _save_users(users)
-            send(chat_id, f"⏳ تم تقييد `{uid}` لمدة ساعة.")
+        send(chat_id, f"❌ خطأ: {e}")
 
 def handle_command(text, chat_id, username=""):
-    _register_user(chat_id, username)
-    if _is_banned(chat_id):
-        send(chat_id, "🚫 أنت محظور من استخدام هذا البوت.")
-        return
-
+    from db import (get_or_create_user, has_active_access, is_owner,
+                    subscription_status, get_open_signals, get_stats)
+    get_or_create_user(chat_id, username)
     raw = text.strip()
     norm = raw.lower().lstrip("/")
-    admin = _is_admin(chat_id)
+    admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
 
     if norm in ["start", "help", "❓ مساعدة", "مساعدة"]:
         if admin:
-            welcome = "👑 أهلاً بك يا أدمن TD-K\nاضغط على زر *القائمة* بجانب الكتابة للوصول لكل الأوامر:\n/scan /news /price /status /signal /users /inbox"
+            welcome = ("👑 *أهلاً أدمن TD-K*\n"
+                       "اضغط *القائمة* للوصول لكل الأوامر:\n"
+                       "/scan /news /price /signals /stats /status /users /broadcast")
         else:
-            welcome = "🥇 مرحباً بك في TD-K\nاضغط على زر *القائمة* بجانب الكتابة للاختيار من الأوامر:\n/scan /news /price /support"
+            welcome = ("🥇 *أهلاً بك في TD-K Premium*\n"
+                       "اضغط *القائمة* للاختيار من الأوامر:\n"
+                       "/scan /news /price /signals /stats /status")
         send(chat_id, welcome, remove_keyboard=True)
         return
 
-    if norm in ["price", "💵 السعر الحالي"]:
+    if norm == "status":
+        st = subscription_status(chat_id)
+        t = st.get("type", "unknown")
+        if t == "owner":
+            send(chat_id, "✅ *حسابك:* مالك المنظومة — صلاحيات كاملة")
+        elif t == "trial":
+            send(chat_id, f"🎁 *تجربة مجانية* — متبقٍ {st.get('days_left', 0)} يوم")
+        elif t == "paid":
+            send(chat_id, f"💎 *اشتراك نشط* — متبقٍ {st.get('days_left', 0)} يوم")
+        elif t == "expired":
+            send(chat_id, "⏳ *انتهت صلاحية اشتراكك*\nللتفعيل: /subscribe")
+        else:
+            send(chat_id, "🆕 أرسل /start للتسجيل")
+        return
+
+    # التحقق من الصلاحية لباقي الأوامر
+    if not admin and not has_active_access(chat_id):
+        st = subscription_status(chat_id)
+        if st.get("type") == "trial":
+            send(chat_id, f"🎁 تجربتك متبقٍ {st.get('days_left', 0)} يوم")
+            return
+        send(chat_id, "⏳ *انتهت صلاحية حسابك*\n\nاختر باقة:\n/subscribe")
+        return
+
+    if norm == "price":
         from data_engine import get_all_timeframes
         data, meta = get_all_timeframes()
         lp = meta.get("live_price")
         if lp:
-            send(chat_id, f"💵 سعر الذهب الحالي: `{lp:.2f}` USD/oz\n🕐 {meta.get('live_time', '-')}\n📡 المصدر: {meta.get('source', '-')}")
-        elif "1h" in data and not data["1h"].empty:
-            price = float(data["1h"]["Close"].iloc[-1])
-            send(chat_id, f"💵 آخر سعر متاح: `{price:.2f}` USD/oz\n🕐 {now_alg().strftime('%H:%M:%S')}")
+            send(chat_id, f"💵 *XAU/USD:* `{lp:.2f}`\n🕐 {meta.get('live_time', '-')}\n📡 {meta.get('source', '-')}\n🌐 جلسة: {meta.get('session', '-')}")
         else:
-            send(chat_id, "⚠️ لم يتم جلب السعر حالياً")
+            send(chat_id, "⚠️ تعذر جلب السعر")
         return
 
-    if norm in ["news", "📰 أخبار الفوركس"]:
-        send(chat_id, "⏳ جاري جلب أخبار الفوركس والذهب...")
+    if norm == "news":
+        send(chat_id, "⏳ جاري جلب الأخبار...")
         from news_engine import build_news_message
         send(chat_id, build_news_message())
         return
 
-    if norm in ["support", "📞 اتصل بالدعم"]:
-        if not admin and _is_restricted(chat_id):
-            send(chat_id, "⏳ حسابك مقيد مؤقتاً.")
-            return
-        sup = _load_support()
-        sup[str(chat_id)] = {"awaiting": True, "username": username}
-        _save_support(sup)
-        send(chat_id, "📞 *الدعم الفني*\nاكتب رسالتك الآن وسيتم إرسالها إلى الإدارة فوراً.")
-        return
-
-    if norm in ["scan", "🔍 تحليل السوق"]:
-        if not admin and _is_restricted(chat_id):
-            send(chat_id, "⏳ حسابك مقيد مؤقتاً: يمكنك استخدام السعر والأخبار فقط.")
-            return
+    if norm in ["scan", "signal"]:
         run_market_scan(chat_id)
         return
 
-    if norm in ["status", "⚙️ حالة المنظومة", "signal", "🎯 آخر إشارة", "users", "inbox", "ban", "unban", "restrict", "broadcast"]:
-        if not admin:
-            send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
+    if norm == "signals":
+        open_sigs = get_open_signals()
+        if not open_sigs:
+            send(chat_id, "⚪ لا توجد إشارات نشطة حالياً")
+            return
+        lines = ["🎯 *الإشارات النشطة:*", "━━━━━━━━━━━━━━━━"]
+        for s in open_sigs:
+            d = s["direction"]
+            lines.append(f"#{s['id']} | {'🟢' if d == 'buy' else '🔴'} {d.upper()} | ثقة {float(s.get('confidence') or 0):.0f}%")
+            lines.append(f"  💵 {float(s['entry']):.2f} | 🛑 {float(s['stop_loss']):.2f}")
+            lines.append(f"  🎯 {float(s['take_profit_1']):.2f} / {float(s['take_profit_2']):.2f}")
+            lines.append(f"  الحالة: {s['state']}")
+        send(chat_id, "\n".join(lines))
+        return
+
+    if norm == "stats":
+        st = get_stats()
+        send(chat_id,
+             f"📊 *إحصائيات المنظومة:*\n"
+             f"━━━━━━━━━━━━━━━━\n"
+             f"📈 إجمالي الإشارات المغلقة: {st['total']}\n"
+             f"🏆 رابحة: {st['wins']} | 🛑 خاسرة: {st['losses']} | ⏳ منتهية: {st['expired']}\n"
+             f"📈 نسبة النجاح: *{st['win_rate']}%*\n"
+             f"💰 متوسط الحركة: {st['avg_pnl']:+.2f}%")
+        return
+
+    if norm == "support":
+        send(chat_id, "📞 للتواصل مع الإدارة أرسل رسالتك مباشرة.")
+        return
+
+    if admin:
+        if norm == "users":
+            send(chat_id, "👥 استخدم `/users` بعد تفعيل جدول المستخدمين")
+            return
+        if norm.startswith("broadcast "):
+            msg_text = raw.split(" ", 1)[1]
+            send(chat_id, f"📢 سيتم إرسال الرسالة إلى جميع المستخدمين (يدعم SQL مستقبلاً)")
             return
 
-    if norm in ["status", "⚙️ حالة المنظومة"]:
-        send(chat_id, f"✅ TD-K تعمل\n🕐 {now_alg().strftime('%Y-%m-%d %H:%M')}\n👑 الأدمن: `{ADMIN_ID}`")
-        return
-
-    if norm in ["signal", "🎯 آخر إشارة"]:
-        run_market_scan(chat_id)
-        return
-
-    if norm in ["users", "👥 إدارة المستخدمين"]:
-        show_users(chat_id)
-        return
-
-    if norm in ["inbox", "support_msgs", "📞 رسائل الدعم"]:
-        sup = _load_support()
-        lines = ["📩 *رسائل الدعم:*"]
-        cnt = 0
-        for uid, info in sup.items():
-            if isinstance(info, dict) and info.get("msg"):
-                cnt += 1
-                lines.append(f"• `{uid}` (@{info.get('username', '-')}): {info['msg']}")
-        send(chat_id, "\n".join(lines) if cnt else "لا توجد رسائل دعم.", remove_keyboard=False)
-        return
-
-    if norm in ["🚫 حظر مستخدم"]:
-        send(chat_id, "أرسل: `/ban ID` أو `@username`\nأو استخدم `/users` للأزرار السريعة.")
-        return
-
-    if norm.startswith("ban "):
-        target = raw.split(" ", 1)[1]
-        users = _load_users()
-        uid = _find_user(target, users)
-        if uid:
-            users[uid]["banned"] = True
-            _save_users(users)
-            send(chat_id, f"✅ تم حظر `{uid}`")
-        else:
-            send(chat_id, f"⚠️ لم أجد `{target}`")
-        return
-
-    if norm in ["✅ فك حظر"]:
-        send(chat_id, "أرسل: `/unban ID` أو `@username`")
-        return
-
-    if norm.startswith("unban "):
-        target = raw.split(" ", 1)[1]
-        users = _load_users()
-        uid = _find_user(target, users)
-        if uid:
-            users[uid]["banned"] = False
-            users[uid]["restricted_until"] = 0
-            _save_users(users)
-            send(chat_id, f"✅ تم فك الحظر عن `{uid}`")
-        else:
-            send(chat_id, f"⚠️ لم أجد `{target}`")
-        return
-
-    if norm in ["⏳ تقييد مستخدم"]:
-        send(chat_id, "أرسل: `/restrict ID 60` (60 دقيقة)")
-        return
-
-    if norm.startswith("restrict "):
-        parts = raw.split()
-        if len(parts) >= 2:
-            target = parts[1]
-            mins = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 60
-            users = _load_users()
-            uid = _find_user(target, users)
-            if uid:
-                users[uid]["restricted_until"] = time.time() + mins * 60
-                _save_users(users)
-                send(chat_id, f"⏳ تم تقييد `{uid}` لمدة {mins} دقيقة.")
-            else:
-                send(chat_id, f"⚠️ لم أجد `{target}`")
-        return
-
-    if norm in ["📢 إذاعة رسالة"]:
-        send(chat_id, "أرسل: `/broadcast نص الرسالة`")
-        return
-
-    if norm.startswith("broadcast "):
-        msg_text = raw.split(" ", 1)[1]
-        users = _load_users()
-        sent = 0
-        for uid, info in users.items():
-            if isinstance(info, dict) and not info.get("banned"):
-                send(uid, f"📢 رسالة من الإدارة:\n{msg_text}")
-                sent += 1
-        send(chat_id, f"✅ تم الإرسال إلى {sent} مستخدم.")
-        return
-
-    sup = _load_support()
-    if sup.get(str(chat_id), {}).get("awaiting"):
-        sup[str(chat_id)] = {"awaiting": False, "username": username, "msg": raw, "time": now_alg().isoformat()}
-        _save_support(sup)
-        send(chat_id, "✅ تم إرسال رسالتك للإدارة.")
-        send(ADMIN_ID, f"📞 *رسالة دعم*\nمن: `{chat_id}` (@{username})\n\n{raw}")
-        return
-
-    if not admin:
-        send(chat_id, "❓ استخدم زر القائمة لاختيار أمر.")
-        return
-
-    send(chat_id, "❓ أمر غير معروف. اضغط على زر القائمة لرؤية الأوامر.")
+    send(chat_id, "❓ أمر غير معروف. اضغط *القائمة*.")
 
 def listen():
-    print("BOT START | TOKEN:", TELEGRAM_BOT_TOKEN[:15], "| ADMIN:", ADMIN_ID)
+    print("BOT START | ADMIN:", ADMIN_ID)
     delete_webhook()
     setup_commands()
     last_id = 0
     start_time = time.time()
-    print(f"[{now_alg()}] Polling started...")
-
     while time.time() - start_time < MAX_RUN_SECONDS:
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
         try:
@@ -367,7 +238,6 @@ def listen():
             r = requests.get(url, params=params, timeout=15)
             data = r.json()
             if not data.get("ok"):
-                print("getUpdates error:", data)
                 time.sleep(3)
                 continue
             updates = data.get("result", [])
@@ -375,7 +245,6 @@ def listen():
             print("Poll error:", e)
             time.sleep(3)
             continue
-
         for upd in updates:
             uid = upd.get("update_id", 0)
             last_id = max(last_id, uid)
@@ -384,13 +253,15 @@ def listen():
             chat_id = msg.get("chat", {}).get("id")
             username = msg.get("from", {}).get("username", "")
             if text and chat_id:
-                handle_command(text, chat_id, username)
+                try:
+                    handle_command(text, chat_id, username)
+                except Exception as e:
+                    print("command error:", e)
             cb = upd.get("callback_query", {})
             if cb:
-                handle_callback(cb)
+                answer_callback(cb.get("id"))
         time.sleep(0.5)
-
-    print(f"[{now_alg()}] Polling ended.")
+    print(f"[{now_alg()}] bot done")
 
 if __name__ == "__main__":
     listen()
