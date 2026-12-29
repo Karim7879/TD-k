@@ -1,18 +1,30 @@
-# consensus_engine.py — محرك الإجماع بين 5 محركات
+# consensus_engine.py — الإجماع بين 6 فئات مستقلة
 from technical_engine import analyze_timeframe
+from smc_engine import analyze_smc
 from ml_engine import train_and_predict
 from news_engine import get_news_summary
-from risk_engine import build_trade_plan
 
-WEIGHTS = {"mtf": 0.25, "indicators": 0.25, "ml": 0.20, "news": 0.10, "macro": 0.20}
+WEIGHTS = {"trend": 0.18, "momentum": 0.15, "smc": 0.27, "ml": 0.15, "news": 0.10, "macro": 0.15}
 THRESHOLD = 25
 
-def stance(score):
+def _stance(score):
     if score >= 20:
         return "buy"
     if score <= -20:
         return "sell"
     return "wait"
+
+def _group_from_votes(votes, names):
+    """Group-specific score from list of votes."""
+    if not votes:
+        return 0.0
+    sub = [v for v in votes if v["name"] in names]
+    if not sub:
+        return 0.0
+    bull = sum(1 for v in sub if v["vote"] > 0)
+    bear = sum(1 for v in sub if v["vote"] < 0)
+    total = len(sub)
+    return max(-100.0, min(100.0, (bull - bear) / total * 100))
 
 def evaluate(data, meta, balance=10000, risk_pct=1.0):
     tf_res = {}
@@ -24,22 +36,26 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0):
     if not tf_res:
         return {"ok": False, "error": "بيانات غير كافية للتحليل"}
 
+    # === الفئة 1: الاتجاه (Trend) ===
     tf_w = {"1d": 0.4, "4h": 0.3, "1h": 0.2, "15m": 0.1}
-    mtf = 0.0
-    tf_lines = []
+    mtf_raw = 0.0
     for tf, w in tf_w.items():
         if tf in tf_res:
-            s = tf_res[tf]["score"]
-            mtf += s * w
-            tf_lines.append(f"{tf}: {s:+.0f} | {tf_res[tf]['regime']['trend']} | ADX {tf_res[tf]['regime']['adx']:.1f}")
-    mtf = max(-100.0, min(100.0, mtf))
+            mtf_raw += tf_res[tf]["score"] * w
+    mtf_raw = max(-100.0, min(100.0, mtf_raw))
 
-    votes = (tf_res.get("4h", {}).get("votes") or []) + (tf_res.get("1h", {}).get("votes") or [])
-    bull = sum(1 for v in votes if v["vote"] > 0)
-    bear = sum(1 for v in votes if v["vote"] < 0)
-    neutral = len(votes) - bull - bear
-    ind_score = 0.0 if not votes else max(-100.0, min(100.0, (bull - bear) / len(votes) * 100))
+    # === الفئة 2: الزخم (Momentum) ===
+    votes_4h = tf_res.get("4h", {}).get("votes") or []
+    votes_1h = tf_res.get("1h", {}).get("votes") or []
+    all_votes = votes_4h + votes_1h
+    momentum_names = {"RSI(14)", "MACD", "Stochastic", "الزخم (20 شمعة)", "تباعد RSI"}
+    momentum_score = _group_from_votes(all_votes, momentum_names)
 
+    # === الفئة 3: SMC ===
+    smc = analyze_smc(data.get("1h"), meta.get("live_price"))
+    smc_score = smc["score"]
+
+    # === الفئة 4: ML ===
     ml_score = 0.0
     ml_reason = "غير متاح"
     if "1d" in data and not data["1d"].empty:
@@ -48,28 +64,44 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0):
             ml_score = max(-100.0, min(100.0, (ml["prob_up"] - 0.5) * 200))
             ml_reason = f"احتمالية الصعود {ml['prob_up']*100:.1f}% | دقة {ml['accuracy']*100:.1f}%"
 
+    # === الفئة 5: الأخبار ===
     sent = get_news_summary()
     news_score = max(-100.0, min(100.0, sent["avg"] * 100))
 
+    # === الفئة 6: الماكرو ===
     fg = int(meta.get("fear_greed", 50) or 50)
     dxy = float(meta.get("dxy_change_5d", 0.0) or 0.0)
+    silver = float(meta.get("silver_change_5d", 0.0) or 0.0)
+    yld = float(meta.get("yield_change_5d", 0.0) or 0.0)
     fg_score = max(-60.0, min(60.0, (50 - fg) * 1.2))
     dxy_score = max(-60.0, min(60.0, -dxy * 25))
-    macro_score = max(-100.0, min(100.0, 0.4 * fg_score + 0.6 * dxy_score))
+    silver_score = max(-40.0, min(40.0, silver * 15))
+    yield_score = max(-40.0, min(40.0, -yld * 20))
+    macro_score = max(-100.0, min(100.0,
+        0.35 * fg_score + 0.45 * dxy_score + 0.1 * silver_score + 0.1 * yield_score))
 
     engines = [
-        {"key": "mtf", "name": "الاتجاه متعدد الأطر", "score": round(mtf, 1), "weight": WEIGHTS["mtf"],
-         "stance": stance(mtf), "reasons": tf_lines},
-        {"key": "indicators", "name": f"لوحة المؤشرات ({bull}↑/{bear}↓/{neutral}•)", "score": round(ind_score, 1),
-         "weight": WEIGHTS["indicators"], "stance": stance(ind_score),
-         "reasons": [f"{v['name']}: {v['reason']}" for v in votes if v["vote"] != 0][:10]},
-        {"key": "ml", "name": "التعلم الآلي Ensemble", "score": round(ml_score, 1), "weight": WEIGHTS["ml"],
-         "stance": stance(ml_score), "reasons": [ml_reason]},
-        {"key": "news", "name": "أخبار + ذكاء اصطناعي", "score": round(news_score, 1), "weight": WEIGHTS["news"],
-         "stance": stance(news_score), "reasons": [sent.get("reason", "-")]},
-        {"key": "macro", "name": "ماكرو (خوف/طمع + DXY)", "score": round(macro_score, 1), "weight": WEIGHTS["macro"],
-         "stance": stance(macro_score),
-         "reasons": [f"خوف/طمع {fg} (عكسي للذهب) | DXY 5 أيام {dxy:+.2f}%"]},
+        {"key": "trend", "name": "الاتجاه متعدد الأطر", "score": round(mtf_raw, 1),
+         "weight": WEIGHTS["trend"], "stance": _stance(mtf_raw),
+         "reasons": [f"{tf}: {tf_res[tf]['score']:+.0f} | {tf_res[tf]['regime']['trend']}"
+                     for tf in tf_w if tf in tf_res]},
+        {"key": "momentum", "name": "فئة الزخم (RSI/MACD/Stoch/Divergence)",
+         "score": round(momentum_score, 1), "weight": WEIGHTS["momentum"],
+         "stance": _stance(momentum_score),
+         "reasons": [f"{v['name']}: {v['reason']}" for v in all_votes
+                     if v["name"] in momentum_names][:6]},
+        {"key": "smc", "name": "Smart Money (OB/FVG/BOS/Sweep)", "score": round(smc_score, 1),
+         "weight": WEIGHTS["smc"], "stance": _stance(smc_score),
+         "reasons": smc["reasons"][:6] if smc["reasons"] else ["لا توجد مناطق SMC نشطة"]},
+        {"key": "ml", "name": "التعلم الآلي Ensemble", "score": round(ml_score, 1),
+         "weight": WEIGHTS["ml"], "stance": _stance(ml_score), "reasons": [ml_reason]},
+        {"key": "news", "name": "الأخبار + الذكاء الاصطناعي", "score": round(news_score, 1),
+         "weight": WEIGHTS["news"], "stance": _stance(news_score),
+         "reasons": [sent.get("reason", "-")]},
+        {"key": "macro", "name": f"الماكرو (F&G {fg} | DXY {dxy:+.2f}%)",
+         "score": round(macro_score, 1), "weight": WEIGHTS["macro"],
+         "stance": _stance(macro_score),
+         "reasons": [f"خوف/طمع {fg} | DXY {dxy:+.2f}% | فضة {silver:+.2f}% | عوائد {yld:+.2f}%"]},
     ]
 
     total = max(-100.0, min(100.0, sum(e["score"] * e["weight"] for e in engines)))
@@ -79,6 +111,7 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0):
     max_s = max(e["score"] for e in engines)
 
     live_price = meta.get("live_price")
+    session_q = float(meta.get("session_quality", 1.0))
     decision = "wait"
     confidence = 0.0
     reject = ""
@@ -90,12 +123,14 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0):
     elif total <= -THRESHOLD and bear_w >= 0.55 and max_s < 60:
         decision = "sell"
     else:
-        reject = "لم يتحقق إجماع كافٍ بين المحركات"
+        reject = "لم يتحقق إجماع كافٍ"
 
     if decision != "wait":
         base = min(100.0, 50 + abs(total) * 0.5)
         agreement = bull_w if decision == "buy" else bear_w
-        confidence = round(min(100.0, base * (0.75 + 0.25 * agreement)), 0)
+        agreement_factor = max(0.7, min(1.0, 0.55 + agreement * 0.45))
+        conf = base * agreement_factor * (0.85 + 0.15 * session_q)
+        confidence = round(min(100.0, conf), 0)
 
     plan = None
     if decision != "wait" and live_price:
@@ -107,77 +142,29 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0):
             atr = 0.0
         if atr <= 0:
             atr = float(live_price) * 0.003
-        plan = build_trade_plan(float(live_price), atr, decision, confidence, balance, risk_pct)
-
-    if decision == "wait":
-        reasons = [f"{e['name']}: {e['score']:+.0f}" for e in engines]
-    else:
-        reasons = [f"{e['name']}: {e['score']:+.0f}" for e in engines
-                   if (decision == "buy" and e["score"] >= 20) or (decision == "sell" and e["score"] <= -20)]
+        entry = float(live_price)
+        sl_dist = 1.5 * atr
+        if decision == "buy":
+            sl = entry - sl_dist
+            tp1 = entry + 2 * sl_dist
+            tp2 = entry + 3 * sl_dist
+        else:
+            sl = entry + sl_dist
+            tp1 = entry - 2 * sl_dist
+            tp2 = entry - 3 * sl_dist
+        eff_risk = risk_pct * (1.5 if confidence >= 80 else 1.0 if confidence >= 65 else 0.5)
+        risk_amount = balance * eff_risk / 100
+        leverage = "1:100" if confidence >= 80 else "1:50" if confidence >= 65 else "1:20"
+        plan = {
+            "entry": round(entry, 2), "stop_loss": round(sl, 2),
+            "take_profit_1": round(tp1, 2), "take_profit_2": round(tp2, 2),
+            "atr": round(atr, 2), "risk_amount": round(risk_amount, 2),
+            "effective_risk_pct": round(eff_risk, 2), "leverage": leverage,
+        }
 
     return {
-        "ok": True,
-        "decision": decision,
-        "confidence": confidence,
-        "total": round(total, 1),
-        "bull_weight": round(bull_w, 2),
-        "bear_weight": round(bear_w, 2),
-        "engines": engines,
-        "indicator_votes": votes,
-        "indicator_summary": {"bull": bull, "bear": bear, "neutral": neutral, "total": len(votes)},
-        "tf_results": tf_res,
-        "mtf_lines": tf_lines,
-        "plan": plan,
-        "reasons": reasons,
-        "reject": reject,
-        "live_price": live_price,
-        "meta": meta,
-        "news": sent,
+        "ok": True, "decision": decision, "confidence": confidence, "total": round(total, 1),
+        "bull_weight": round(bull_w, 2), "bear_weight": round(bear_w, 2),
+        "engines": engines, "tf_results": tf_res, "smc": smc,
+        "plan": plan, "reject": reject, "live_price": live_price, "meta": meta, "news": sent,
     }
-
-def format_scan_message(res):
-    if not res.get("ok"):
-        return f"❌ {res.get('error', 'خطأ')}"
-    d = res["decision"]
-    title = {"buy": "🟢 إشارة شراء", "sell": "🔴 إشارة بيع", "wait": "⚪ انتظار"}[d]
-    m = res["meta"]
-    lp = res.get("live_price")
-    lp_str = f"{lp:.2f}" if lp else "غير متوفر"
-    lines = [
-        title,
-        "━━━━━━━━━━━━━━━━",
-        f"💵 السعر اللحظي: {lp_str} USD/oz",
-        f"🕐 {m.get('live_time', '-')} ({m.get('source', '-')})",
-        f"📊 النتيجة: {res['total']:+.0f}/100",
-        f"🤝 الاتفاق: شراء {res['bull_weight']*100:.0f}% | بيع {res['bear_weight']*100:.0f}%",
-    ]
-    if d != "wait":
-        lines.append(f"📈 الثقة: {res['confidence']:.0f}%")
-    lines.append("")
-    lines.append("*المحركات:*")
-    for e in res["engines"]:
-        st_txt = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[e["stance"]]
-        lines.append(f"• {e['name']}: {e['score']:+.0f} ({st_txt})")
-    s = res["indicator_summary"]
-    if s["total"]:
-        lines.append(f"• تصويت المؤشرات: {s['bull']} صاعد / {s['bear']} هابط / {s['neutral']} محايد")
-    lines.append("")
-    lines.append("*الأطر:*")
-    for l in res["mtf_lines"]:
-        lines.append(f"• {l}")
-    if res.get("plan"):
-        p = res["plan"]
-        lines += [
-            "━━━━━━━━━━━━━━━━",
-            f"💵 الدخول: {p['entry']:.2f}",
-            f"🛑 وقف الخسارة: {p['stop_loss']:.2f}",
-            f"🎯 الهدف 1: {p['take_profit_1']:.2f}",
-            f"🎯 الهدف 2: {p['take_profit_2']:.2f}",
-            f"⚡ الرافعة: {p['leverage']}",
-            f"📦 حجم المركز: {p['position_units']:.3f} أونصة",
-        ]
-    else:
-        lines.append("")
-        lines.append(f"⏳ السبب: {res.get('reject', 'انتظار')}")
-    lines += ["━━━━━━━━━━━━━━━━", "⚠️ تحليل آلي — ليست نصيحة مالية"]
-    return "\n".join(lines)
