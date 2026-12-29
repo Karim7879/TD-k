@@ -1,12 +1,12 @@
-# data_engine.py — بيانات حية + شموع متعددة الأطر + DXY + Silver + F&G
+# data_engine.py — بيانات حية متعددة الرموز (ذهب + فوركس)
 import time
 import requests
 import pandas as pd
 import yfinance as yf
 from datetime import datetime, timezone, timedelta
+from config import SYMBOLS
 
 TZ_ALG = timezone(timedelta(hours=1))
-SYMBOL = "GC=F"
 _CPR = {}
 
 def now_alg():
@@ -20,6 +20,7 @@ def _ttl(key, ttl, fn):
     _CPR[key] = (now, v)
     return v
 
+# ================== Live price (gold only) ==================
 def _live_raw():
     try:
         r = requests.get("https://api.gold-api.com/price/XAU", timeout=8)
@@ -42,8 +43,9 @@ def _live_raw():
     return None, None, None
 
 def get_live_price():
-    return _ttl("live", 10, _live_raw)
+    return _ttl("live_gold", 10, _live_raw)
 
+# ================== Macro data (gold only) ==================
 def _fg_raw():
     try:
         r = requests.get("https://api.alternative.me/fng/", timeout=8)
@@ -90,9 +92,10 @@ def get_yield_change():
         return float((c.iloc[-1] / c.iloc[-6] - 1) * 100)
     return _ttl("yield", 600, _r)
 
-def _fetch_yf(period, interval):
+# ================== OHLC ==================
+def _fetch_yf(yf_symbol, period, interval):
     try:
-        df = yf.download(SYMBOL, period=period, interval=interval, progress=False,
+        df = yf.download(yf_symbol, period=period, interval=interval, progress=False,
                          auto_adjust=False, threads=False)
         if df is None or df.empty:
             return pd.DataFrame()
@@ -108,6 +111,7 @@ def _fetch_yf(period, interval):
         return pd.DataFrame()
 
 def _fetch_biquote(interval="1h", limit=500):
+    """Fallback only for XAUUSD"""
     iv = "4h" if interval == "4h" else interval
     try:
         r = requests.get(f"https://biquote.io/api/XAUUSD/ohlc?interval={iv}&limit={limit}", timeout=12)
@@ -153,8 +157,8 @@ def _inject_live(df, live):
         pass
     return df
 
+# ================== Sessions ==================
 def current_session():
-    """تحديد الجلسة الحالية بتوقيت UTC."""
     h = datetime.now(timezone.utc).hour
     if 0 <= h < 7:
         return "Asian"
@@ -174,36 +178,62 @@ def session_quality():
         return 0.7
     return 0.5
 
-def get_all_timeframes():
-    live_price, source, live_time = get_live_price()
-    df_1d = _fetch_yf("1y", "1d")
-    df_1h = _fetch_yf("30d", "60m")
-    df_15m = _fetch_yf("7d", "15m")
-    if df_1d.empty:
-        df_1d = _fetch_biquote("1d", 400)
-    if df_1h.empty:
-        df_1h = _fetch_biquote("1h", 500)
-    if df_15m.empty:
-        df_15m = _fetch_biquote("15m", 500)
-    df_4h = _resample_4h(df_1h) if not df_1h.empty else _fetch_biquote("4h", 300)
-    if live_price:
+# ================== Main API ==================
+def get_all_timeframes(symbol="XAUUSD"):
+    if symbol not in SYMBOLS:
+        symbol = "XAUUSD"
+    cfg = SYMBOLS[symbol]
+    yf_symbol = cfg["yf"]
+    kind = cfg["kind"]
+    decimals = cfg["decimals"]
+
+    # Live price (only for gold)
+    live_price, source, live_time = None, None, None
+    if kind == "gold":
+        live_price, source, live_time = get_live_price()
+
+    # Candles
+    df_1d = _fetch_yf(yf_symbol, "1y", "1d")
+    df_1h = _fetch_yf(yf_symbol, "30d", "60m")
+    df_15m = _fetch_yf(yf_symbol, "7d", "15m")
+
+    # Biquote fallback only for gold
+    if kind == "gold":
+        if df_1d.empty:
+            df_1d = _fetch_biquote("1d", 400)
+        if df_1h.empty:
+            df_1h = _fetch_biquote("1h", 500)
+        if df_15m.empty:
+            df_15m = _fetch_biquote("15m", 500)
+
+    df_4h = _resample_4h(df_1h) if not df_1h.empty else pd.DataFrame()
+
+    # Inject live price (gold only)
+    if live_price and kind == "gold":
         df_1d = _inject_live(df_1d, live_price)
         df_4h = _inject_live(df_4h, live_price)
         df_1h = _inject_live(df_1h, live_price)
         df_15m = _inject_live(df_15m, live_price)
+
     data = {"1d": df_1d, "4h": df_4h, "1h": df_1h, "15m": df_15m}
+
+    # Fallback: live price = last 1h close
     if not live_price and not df_1h.empty:
         live_price = float(df_1h["Close"].iloc[-1])
         source = "yfinance (آخر شمعة)"
         live_time = now_alg().strftime("%Y-%m-%d %H:%M:%S")
+
     meta = {
+        "symbol": symbol,
+        "kind": kind,
+        "decimals": decimals,
         "live_price": live_price,
         "source": source or "غير معروف",
         "live_time": live_time or now_alg().strftime("%Y-%m-%d %H:%M:%S"),
-        "fear_greed": get_fear_greed(),
-        "dxy_change_5d": get_dxy_change(),
-        "silver_change_5d": get_silver_change(),
-        "yield_change_5d": get_yield_change(),
+        "fear_greed": get_fear_greed() if kind == "gold" else 50,
+        "dxy_change_5d": get_dxy_change() if kind == "gold" else 0.0,
+        "silver_change_5d": get_silver_change() if kind == "gold" else 0.0,
+        "yield_change_5d": get_yield_change() if kind == "gold" else 0.0,
         "session": current_session(),
         "session_quality": session_quality(),
         "last_candle_1h": df_1h.index[-1].strftime("%Y-%m-%d %H:%M") if not df_1h.empty else "-",
