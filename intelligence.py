@@ -41,10 +41,12 @@ def analyze_news(items, now=None):
         weight = max(TOPICS[t][0] for t in topics) * 0.5 ** (age_h / 12)
         out.append({**it, "topics": topics, "weight": round(weight, 3),
                     "sentiment": (u - d) / (u + d) if u + d else 0.0})
+    scored = sum(1 for x in out if x["sentiment"])
     total = sum(x["weight"] for x in out if x["sentiment"])
     score = 100 * sum(x["sentiment"] * x["weight"] for x in out) / total if total else 0.0
+    score *= min(1.0, scored / 10)  # عدد قليل من الأخبار يعني ثقة أقل
     return {"score": round(score, 1), "items": sorted(out, key=lambda x: -x["weight"]),
-            "scored": sum(1 for x in out if x["sentiment"])}
+            "scored": scored}
 
 def fetch_news():
     def run():
