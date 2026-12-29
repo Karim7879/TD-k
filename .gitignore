@@ -2,3 +2,10 @@
 __pycache__/
 *.pyc
 state.json
+bot_users.json
+bot_support.json
+backtest_cache/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
