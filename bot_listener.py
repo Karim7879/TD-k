@@ -1,4 +1,5 @@
-# bot_listener.py — النسخة النهائية (تجربة 7 أيام + دفع + تقييم صارم + رموز متعددة)
+# bot_listener.py — النسخة النهائية الكاملة
+import json
 import time
 import requests
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ except ImportError:
 
 TZ_ALG = timezone(timedelta(hours=1))
 MAX_RUN_SECONDS = 5 * 3600 + 1500
+PENDING_TTL_MIN = 30
 
 PAYMENT_METHODS = {
     "trc20": {"label": "USDT (TRC20)", "emoji": "💵", "address": lambda: USDT_TRC20},
@@ -45,13 +47,12 @@ def setup_commands():
         {"command": "price",     "description": "💵 السعر الحالي"},
         {"command": "status",    "description": "⚙️ حالة الحساب"},
         {"command": "subscribe", "description": "💎 الاشتراك والدفع"},
-        {"command": "paid",      "description": "✅ أرسلت الدفع"},
-        {"command": "support",   "description": "📞 الدعم"},
+        {"command": "support",   "description": "📞 الدعم الفني"},
         {"command": "help",      "description": "❓ المساعدة"},
     ]
     _api("setMyCommands", {"commands": user_commands})
     admin_commands = user_commands + [
-        {"command": "signals",   "description": "🎯 الإشارات النشطة (أدمن)"},
+        {"command": "signals",   "description": "🎯 الإشارات (أدمن)"},
         {"command": "stats",     "description": "📊 الإحصائيات (أدمن)"},
         {"command": "users",     "description": "👥 المستخدمون (أدمن)"},
         {"command": "pending",   "description": "⏳ دفعات معلقة (أدمن)"},
@@ -85,8 +86,66 @@ def _active_methods():
             active.append(key)
     return active
 
-# ================== الدفع ==================
+# ================== State: Support ==================
+def _set_awaiting_support(chat_id):
+    try:
+        from db import set_meta
+        set_meta(f"support_pending_{chat_id}", "1")
+    except Exception as e:
+        print("set_awaiting_support:", e)
 
+def _is_awaiting_support(chat_id):
+    try:
+        from db import get_meta
+        v = get_meta(f"support_pending_{chat_id}")
+        return bool(v and v.strip() == "1")
+    except Exception:
+        return False
+
+def _clear_awaiting_support(chat_id):
+    try:
+        from db import set_meta
+        set_meta(f"support_pending_{chat_id}", "")
+    except Exception:
+        pass
+
+# ================== State: Payment TX ==================
+def _set_pending(chat_id, plan_id, method):
+    try:
+        from db import set_meta
+        set_meta(f"pending_tx_{chat_id}", json.dumps({
+            "plan_id": plan_id,
+            "method": method,
+            "started": datetime.now(timezone.utc).isoformat()
+        }))
+    except Exception as e:
+        print("set_pending:", e)
+
+def _get_pending(chat_id):
+    try:
+        from db import get_meta
+        v = get_meta(f"pending_tx_{chat_id}")
+        if not v:
+            return None
+        data = json.loads(v)
+        started = data.get("started")
+        if started:
+            st = datetime.fromisoformat(started.replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) - st > timedelta(minutes=PENDING_TTL_MIN):
+                _clear_pending(chat_id)
+                return None
+        return data
+    except Exception:
+        return None
+
+def _clear_pending(chat_id):
+    try:
+        from db import set_meta
+        set_meta(f"pending_tx_{chat_id}", "")
+    except Exception:
+        pass
+
+# ================== دفع تفاعلي ==================
 def cmd_subscribe(chat_id):
     from db import client
     c = client()
@@ -106,45 +165,180 @@ def cmd_subscribe(chat_id):
     if not active:
         send(chat_id, "⚠️ الدفع غير مفعل حالياً.")
         return
-    lines = ["💎 *باقات TD-K Premium*", "━━━━━━━━━━━━━━━━"]
+    lines = ["💎 *اختر الباقة:*", "━━━━━━━━━━━━━━━━"]
     for p in plans:
         lines.append(f"*#{p['id']} — {p['name']}*")
-        lines.append(f"   💰 {p['price_usdt']} USDT لمدة {p['duration_days']} يوم")
-    lines += ["", "━━━━━━━━━━━━━━━━", "📤 *طرق الدفع المتاحة:*", ""]
+        lines.append(f"   💰 {p['price_usdt']} USDT / {p['duration_days']} يوم")
+    inline = []
+    for p in plans:
+        inline.append([{
+            "text": f"💎 {p['name']} — {p['price_usdt']} USDT",
+            "callback_data": f"sp_{p['id']}"
+        }])
+    send(chat_id, "\n".join(lines), inline=inline)
+
+def show_methods(chat_id, plan_id):
+    from db import client
+    c = client()
+    if not c:
+        return
+    try:
+        res = c.table("plans").select("*").eq("id", plan_id).execute()
+        if not res.data:
+            send(chat_id, "⚠️ الباقة غير موجودة")
+            return
+        plan = res.data[0]
+    except Exception as e:
+        send(chat_id, f"❌ خطأ: {e}")
+        return
+    active = _active_methods()
+    inline = []
     for key in active:
         meta = PAYMENT_METHODS[key]
-        lines.append(f"{meta['emoji']} *{meta['label']}*")
-        lines.append(f"`{meta['address']()}`")
-        lines.append("")
-    lines += [
-        "━━━━━━━━━━━━━━━━",
-        "📝 *بعد الدفع، أرسل:*",
-        "`/paid رقم_الباقة الطريقة الرقم_المرجعي`",
-        "",
-        "*أمثلة:*",
-        "`/paid 1 trc20 abc123def...`",
-        "`/paid 1 btc abc123def...`",
-        "",
-        f"الطرق المتاحة: {', '.join(active)}",
-        "⚠️ استخدم الشبكة الصحيحة لكل طريقة.",
-        "📞 بعد الإرسال: انتظر موافقة الأدمن.",
-    ]
-    send(chat_id, "\n".join(lines))
+        inline.append([{
+            "text": f"{meta['emoji']} {meta['label']}",
+            "callback_data": f"sm_{plan_id}_{key}"
+        }])
+    inline.append([{"text": "🔙 رجوع للباقات", "callback_data": "sub_back"}])
+    send(chat_id,
+         f"💎 *الباقة:* {plan['name']} ({plan['price_usdt']} USDT)\n\n"
+         f"📤 *اختر طريقة الدفع:*",
+         inline=inline)
 
-def cmd_paid(chat_id, raw, username=""):
+def show_address(chat_id, plan_id, method):
+    from db import client
+    c = client()
+    if not c:
+        return
+    try:
+        res = c.table("plans").select("*").eq("id", plan_id).execute()
+        if not res.data:
+            send(chat_id, "⚠️ الباقة غير موجودة")
+            return
+        plan = res.data[0]
+    except Exception as e:
+        send(chat_id, f"❌ خطأ: {e}")
+        return
+    meta = PAYMENT_METHODS.get(method)
+    if not meta:
+        send(chat_id, "⚠️ طريقة غير مدعومة")
+        return
+    addr = meta["address"]()
+    if not addr:
+        send(chat_id, "⚠️ الطريقة غير مفعلة")
+        return
+    inline = [[
+        {"text": "✅ تأكيد الدفع", "callback_data": f"sc_{plan_id}_{method}"},
+        {"text": "🔙 رجوع", "callback_data": f"sp_{plan_id}"},
+    ]]
+    send(chat_id,
+         f"💎 *الباقة:* {plan['name']}\n"
+         f"💰 *المبلغ:* {plan['price_usdt']} USDT\n"
+         f"📤 *الطريقة:* {meta['label']}\n"
+         f"━━━━━━━━━━━━━━━━\n"
+         f"📬 *أرسل المبلغ إلى:*\n"
+         f"`{addr}`\n\n"
+         f"⚠️ *مهم:*\n"
+         f"• استخدم الشبكة الصحيحة ({meta['label']})\n"
+         f"• احفظ رقم العملية (TX Hash)\n"
+         f"• بعد الدفع اضغط *تأكيد الدفع*",
+         inline=inline)
+
+def prompt_tx(chat_id, plan_id, method):
+    meta = PAYMENT_METHODS.get(method)
+    if not meta:
+        return
+    _clear_awaiting_support(chat_id)
+    _set_pending(chat_id, plan_id, method)
+    send(chat_id,
+         f"📝 *الخطوة الأخيرة*\n"
+         f"━━━━━━━━━━━━━━━━\n"
+         f"أرسل الآن *رقم العملية (TX Hash)* كرسالة نصية\n\n"
+         f"*مثال:*\n"
+         f"`abc123def456...`\n\n"
+         f"⚠️ تأكد من نسخه كاملاً\n"
+         f"🕐 لديك {PENDING_TTL_MIN} دقيقة لإكمال العملية\n"
+         f"❌ للإلغاء: /cancel")
+
+def _process_tx(chat_id, username, tx_hash, pending):
+    from db import client, create_payment_request, get_or_create_user
+    _clear_pending(chat_id)
+    tx_hash = tx_hash.strip()
+    if len(tx_hash) < 6 or len(tx_hash) > 200:
+        send(chat_id, "⚠️ الرقم المرجعي غير صالح.\nأعد المحاولة عبر /subscribe")
+        return
+    plan_id = pending["plan_id"]
+    method = pending["method"]
+    c = client()
+    if not c:
+        send(chat_id, "❌ قاعدة البيانات غير متصلة.")
+        return
+    try:
+        user = get_or_create_user(chat_id, username)
+        if not user:
+            send(chat_id, "❌ فشل تسجيل المستخدم.")
+            return
+        plan = c.table("plans").select("*").eq("id", plan_id).execute()
+        if not plan.data:
+            send(chat_id, "⚠️ الباقة غير موجودة.")
+            return
+        plan_data = plan.data[0]
+        existing = c.table("payment_requests").select("*").eq("tx_hash", tx_hash).execute()
+        if existing.data:
+            send(chat_id, "⚠️ هذا المرجع مستخدم من قبل.")
+            return
+        req_id = create_payment_request(
+            user_id=user["id"], plan_id=plan_id,
+            amount=plan_data["price_usdt"], tx_hash=tx_hash,
+            method=method,
+        )
+        if not req_id:
+            send(chat_id, "❌ فشل حفظ الطلب.")
+            return
+        method_label = PAYMENT_METHODS[method]["label"]
+        send(chat_id,
+             f"✅ *شكراً لك!*\n"
+             f"━━━━━━━━━━━━━━━━\n"
+             f"📋 *رقم الطلب:* #{req_id}\n"
+             f"💎 *الباقة:* {plan_data['name']}\n"
+             f"💰 *المبلغ:* {plan_data['price_usdt']} USDT\n"
+             f"📤 *الطريقة:* {method_label}\n"
+             f"🔗 *المرجع:* `{tx_hash[:30]}...`\n\n"
+             f"⏳ *يرجى الانتظار حتى نتأكد من الدفع*\n"
+             f"عادة خلال دقائق إلى ساعة\n"
+             f"📞 للاستفسار: /support")
+        inline = [[
+            {"text": "✅ موافقة", "callback_data": f"approve_{req_id}"},
+            {"text": "❌ رفض", "callback_data": f"reject_{req_id}"},
+        ]]
+        if method == "trc20":
+            verify_hint = f"🔍 تحقق: https://tronscan.org/#/transaction/{tx_hash}"
+        else:
+            verify_hint = f"🔍 تحقق: https://mempool.space/tx/{tx_hash}"
+        send(ADMIN_ID,
+             f"🔔 *طلب دفع جديد* #{req_id}\n"
+             f"━━━━━━━━━━━━━━━━\n"
+             f"👤 *المستخدم:* `{chat_id}` (@{username or '-'})\n"
+             f"💎 *الباقة:* {plan_data['name']} ({plan_data['price_usdt']} USDT)\n"
+             f"📤 *الطريقة:* {method_label}\n"
+             f"🔗 *المرجع:* `{tx_hash}`\n\n"
+             f"{verify_hint}",
+             inline=inline)
+    except Exception as e:
+        send(chat_id, f"❌ خطأ: {e}")
+
+def cmd_paid_direct(chat_id, raw, username=""):
     from db import client, create_payment_request, get_or_create_user
     parts = raw.strip().split(maxsplit=3)
     if len(parts) < 4:
         send(chat_id,
-             "📝 *الصيغة الصحيحة:*\n"
-             "`/paid رقم_الباقة الطريقة الرقم_المرجعي`\n\n"
-             "*مثال:* `/paid 1 trc20 abc123def...`\n\n"
-             f"الطرق المتاحة: {', '.join(_active_methods())}")
+             "📝 *الصيغة:* `/paid رقم_الباقة الطريقة الرقم_المرجعي`\n"
+             "أو استخدم /subscribe للأزرار التفاعلية.")
         return
     try:
         plan_id = int(parts[1])
     except Exception:
-        send(chat_id, "⚠️ رقم الباقة يجب أن يكون رقماً.")
+        send(chat_id, "⚠️ رقم الباقة غير صحيح.")
         return
     method = parts[2].lower().strip()
     if method not in PAYMENT_METHODS:
@@ -213,6 +407,7 @@ def cmd_paid(chat_id, raw, username=""):
     except Exception as e:
         send(chat_id, f"❌ خطأ: {e}")
 
+# ================== الأوامر الأخرى ==================
 def cmd_pending(chat_id):
     from db import client
     c = client()
@@ -280,8 +475,6 @@ def cmd_reject(chat_id, raw):
         send(chat_id, f"✅ تم رفض الطلب #{req_id}.")
     except Exception as e:
         send(chat_id, f"❌ خطأ: {e}")
-
-# ================== التحليل ==================
 
 def _get_data(symbol):
     from data_engine import get_all_timeframes
@@ -382,7 +575,6 @@ def cmd_markets(chat_id):
     send(chat_id, "\n".join(lines))
 
 # ================== المعالج الرئيسي ==================
-
 def handle_command(text, chat_id, username=""):
     from db import (get_or_create_user, has_active_access, is_owner,
                     subscription_status, get_open_signals, get_stats)
@@ -390,6 +582,24 @@ def handle_command(text, chat_id, username=""):
     raw = text.strip()
     norm = raw.lower().lstrip("/")
     admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
+
+    # ==== رسائل غير أوامر (TX أو دعم) ====
+    if not raw.startswith("/"):
+        pending = _get_pending(chat_id)
+        if pending:
+            _process_tx(chat_id, username, raw, pending)
+            return
+        if _is_awaiting_support(chat_id):
+            _clear_awaiting_support(chat_id)
+            send(chat_id, "✅ *شكراً لك*\nتم إرسال رسالتك للإدارة وسيتم الرد عليك قريباً.")
+            send(ADMIN_ID, f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{raw}")
+            return
+        send(chat_id, "❓ أمر غير معروف. اضغط *القائمة*.")
+        return
+
+    # ==== إذا أرسل أمراً، ألغِ حالة الدعم المنتظرة ====
+    if _is_awaiting_support(chat_id) and norm not in ("support", "cancel"):
+        _clear_awaiting_support(chat_id)
 
     if norm in ["start", "help", "❓ مساعدة", "مساعدة"]:
         st = subscription_status(chat_id)
@@ -416,9 +626,16 @@ def handle_command(text, chat_id, username=""):
             f"/news — الأخبار\n"
             f"/price — السعر\n"
             f"/subscribe — الاشتراك\n"
+            f"/support — الدعم\n"
             f"/status — حالة الحساب"
         )
         send(chat_id, welcome, remove_keyboard=True)
+        return
+
+    if norm == "cancel":
+        _clear_pending(chat_id)
+        _clear_awaiting_support(chat_id)
+        send(chat_id, "✅ تم إلغاء العملية.")
         return
 
     if norm == "status":
@@ -441,14 +658,26 @@ def handle_command(text, chat_id, username=""):
         return
 
     if norm.startswith("paid"):
-        cmd_paid(chat_id, raw, username)
+        cmd_paid_direct(chat_id, raw, username)
         return
 
-    if norm == "support":
-        send(chat_id, "📞 للتواصل مع الإدارة أرسل رسالتك مباشرة.")
+    # ==== Support (متاح حتى بعد انتهاء الصلاحية) ====
+    if norm == "support" or norm.startswith("support "):
+        parts = raw.split(maxsplit=1)
+        if len(parts) >= 2 and parts[1].strip():
+            message = parts[1].strip()
+            send(chat_id, "✅ *شكراً لك*\nتم إرسال رسالتك للإدارة وسيتم الرد عليك قريباً.")
+            send(ADMIN_ID, f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{message}")
+        else:
+            _set_awaiting_support(chat_id)
+            send(chat_id,
+                 "📞 *الدعم الفني*\n"
+                 "━━━━━━━━━━━━━━━━\n"
+                 "اكتب رسالتك الآن (بدون /) وسيتم إرسالها للإدارة تلقائياً.\n\n"
+                 "❌ للإلغاء: /cancel")
         return
 
-    # === فحص الصلاحية للأوامر التحليلية ===
+    # ==== فحص الصلاحية للأوامر التحليلية ====
     if not admin and not has_active_access(chat_id):
         st = subscription_status(chat_id)
         if st.get("type") == "trial":
@@ -491,7 +720,6 @@ def handle_command(text, chat_id, username=""):
         cmd_markets(chat_id)
         return
 
-    # === أوامر الأدمن ===
     if norm in ("stats", "signals", "users", "pending", "approve", "reject", "broadcast"):
         if not admin:
             send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
@@ -577,6 +805,38 @@ def handle_callback(cb):
     chat_id = cb.get("message", {}).get("chat", {}).get("id")
     if not chat_id:
         return
+
+    # === تدفق الدفع التفاعلي (متاح للجميع) ===
+    if data == "sub_back":
+        cmd_subscribe(chat_id)
+        return
+    if data.startswith("sp_"):
+        try:
+            plan_id = int(data.replace("sp_", ""))
+            show_methods(chat_id, plan_id)
+        except Exception:
+            pass
+        return
+    if data.startswith("sm_"):
+        try:
+            parts = data.replace("sm_", "").split("_")
+            plan_id = int(parts[0])
+            method = parts[1]
+            show_address(chat_id, plan_id, method)
+        except Exception:
+            pass
+        return
+    if data.startswith("sc_"):
+        try:
+            parts = data.replace("sc_", "").split("_")
+            plan_id = int(parts[0])
+            method = parts[1]
+            prompt_tx(chat_id, plan_id, method)
+        except Exception:
+            pass
+        return
+
+    # === أوامر الأدمن (approve/reject) ===
     from db import is_owner, approve_payment, client
     admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
     if not admin:
