@@ -17,20 +17,20 @@ def _simulate_trade(df, entry_idx, direction, entry, sl, tp1, tp2, max_bars=50):
         l = float(df["Low"].iloc[i])
         if direction == "buy":
             if l <= sl:
-                return {"result": "sl_hit", "bars": i - entry_idx, "pnl_pct": -1.5 * abs(entry - sl) / entry * 100}
+                return {"result": "sl_hit", "bars": i - entry_idx, "pnl_pct": -abs(entry - sl) / entry * 100}
             if h >= tp2:
-                return {"result": "tp2_hit", "bars": i - entry_idx, "pnl_pct": 3.0 * abs(tp2 - entry) / entry * 100}
+                return {"result": "tp2_hit", "bars": i - entry_idx, "pnl_pct": abs(tp2 - entry) / entry * 100}
             if h >= tp1 and not tp1_hit:
                 tp1_hit = True
         else:
             if h >= sl:
-                return {"result": "sl_hit", "bars": i - entry_idx, "pnl_pct": -1.5 * abs(sl - entry) / entry * 100}
+                return {"result": "sl_hit", "bars": i - entry_idx, "pnl_pct": -abs(sl - entry) / entry * 100}
             if l <= tp2:
-                return {"result": "tp2_hit", "bars": i - entry_idx, "pnl_pct": 3.0 * abs(entry - tp2) / entry * 100}
+                return {"result": "tp2_hit", "bars": i - entry_idx, "pnl_pct": abs(entry - tp2) / entry * 100}
             if l <= tp1 and not tp1_hit:
                 tp1_hit = True
     if tp1_hit:
-        return {"result": "tp1_only", "bars": end_idx - entry_idx, "pnl_pct": 1.5 * abs(tp1 - entry) / entry * 100}
+        return {"result": "tp1_only", "bars": end_idx - entry_idx, "pnl_pct": abs(tp1 - entry) / entry * 100}
     return {"result": "expired", "bars": end_idx - entry_idx, "pnl_pct": 0.0}
 
 def run_backtest(period="6mo", interval="60m", step_bars=4):
@@ -44,7 +44,6 @@ def run_backtest(period="6mo", interval="60m", step_bars=4):
     df = add_indicators(df.copy())
 
     results = []
-    closed_signals = 0
     open_positions = []
 
     for i in range(100, len(df) - 50, step_bars):
