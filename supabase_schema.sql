@@ -102,10 +102,31 @@ create table if not exists backtest_runs (
   created_at timestamptz default now()
 );
 
--- ============ RLS ============
-alter table signals enable row level security;
-alter table signal_events enable row level security;
-alter table backtest_runs enable row level security;
-create policy if not exists "signals_read" on signals for select using (true);
-create policy if not exists "events_read" on signal_events for select using (true);
-create policy if not exists "backtest_read" on backtest_runs for select using (true);
+-- ============ ENABLE RLS ON ALL TABLES ============
+alter table users             enable row level security;
+alter table plans             enable row level security;
+alter table subscriptions     enable row level security;
+alter table payment_requests  enable row level security;
+alter table signals           enable row level security;
+alter table signal_events     enable row level security;
+alter table system_meta       enable row level security;
+alter table backtest_runs     enable row level security;
+
+-- ============ RLS POLICIES (قراءة عامة للجداول العامة فقط) ============
+
+drop policy if exists "signals_read" on signals;
+create policy "signals_read" on signals
+  for select using (true);
+
+drop policy if exists "events_read" on signal_events;
+create policy "events_read" on signal_events
+  for select using (true);
+
+drop policy if exists "backtest_read" on backtest_runs;
+create policy "backtest_read" on backtest_runs
+  for select using (true);
+
+-- ============ جدول plans: قراءة عامة (لدعم صفحة الأسعار لاحقًا) ============
+drop policy if exists "plans_read" on plans;
+create policy "plans_read" on plans
+  for select using (true);
