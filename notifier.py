@@ -1,4 +1,4 @@
-# notifier.py — إشعارات تيليغرام (النموذج المطلوب من المستخدم)
+# notifier.py — إشعارات مع التفصيل الكامل (100 نقطة)
 import requests
 from datetime import datetime, timezone, timedelta
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
@@ -25,50 +25,51 @@ def send(text, chat_id=None):
 def _engines_brief(engines):
     if not engines:
         return "إجماع محركات"
-    names = {
-        "trend": "الاتجاه متعدد الأطر", "momentum": "الزخم (RSI/MACD)",
-        "smc": "Smart Money (SMC)", "ml": "التعلم الآلي",
-        "news": "الأخبار والذكاء الاصطناعي", "macro": "الماكرو",
-    }
+    names = {"trend": "الاتجاه", "momentum": "الزخم", "smc": "SMC",
+             "ml": "ML", "news": "الأخبار", "macro": "الماكرو"}
     agreed = [names.get(e["key"], e["key"]) for e in engines if e.get("stance") in ("buy", "sell")]
-    total = len(engines)
     if not agreed:
-        return f"لا يوجد اتفاق كافٍ من {total} محركات"
-    return f"إجماع {len(agreed)}/{total}: {' + '.join(agreed[:4])}"
+        return f"لا اتفاق كافٍ من {len(engines)} محركات"
+    return f"إجماع {len(agreed)}/{len(engines)}: {' + '.join(agreed[:4])}"
 
-def format_signal_open(direction, symbol, entry, sl, tp1, tp2, engines, confidence, session=None, regime=None):
-    """النموذج الدقيق المطلوب من المستخدم."""
-    if direction == "buy":
-        header = "🟢 TD-K —"
-        label = "BUY"
-    elif direction == "sell":
-        header = "🔴 TD-K —"
-        label = "SELL"
-    else:
+def format_signal_open(direction, symbol, entry, sl, tp1, tp2, engines, confidence,
+                       session=None, regime=None, decimals=2, breakdown=None, label=None):
+    if direction not in ("buy", "sell"):
         return None
+    header = "🟢 TD-K —" if direction == "buy" else "🔴 TD-K —"
+    label_txt = "BUY" if direction == "buy" else "SELL"
     engine_summary = _engines_brief(engines)
     extra = ""
     if session:
         extra = f"\n🕐 الجلسة: {session}"
     if regime:
         extra += f" | {regime}"
-    return f"""{header}
+    e = f"{entry:.{decimals}f}"
+    s = f"{sl:.{decimals}f}"
+    t1 = f"{tp1:.{decimals}f}"
+    t2 = f"{tp2:.{decimals}f}"
+    base = f"""{header}
 
 ━━━━━━━━━━━━━━━━
 📊 الأصل: {symbol}
-📈 الاتجاه: {label}
-💵 سعر الدخول: {entry:.2f}
-🛑 وقف الخسارة: {sl:.2f}
-🎯 الهدف الأول: {tp1:.2f}
-🎯 الهدف الثاني: {tp2:.2f}
+📈 الاتجاه: {label_txt}
+💵 سعر الدخول: {e}
+🛑 وقف الخسارة: {s}
+🎯 الهدف الأول: {t1}
+🎯 الهدف الثاني: {t2}
 
 🤖 {engine_summary}
-📊 الثقة المحسوبة: {confidence:.0f}%{extra}
+📊 تقييم الجودة: {confidence:.0f}/100 {label or ''}{extra}
+"""
+    if breakdown:
+        base += "\n━━━━━━━━━━━━━━━━\n*تفصيل التقييم:*\n"
+        for c in breakdown:
+            base += f"• {c['component']}: {c['score']:.1f}/{c['max']}\n"
+        base += "\nℹ️ *هذا تقييم جودة تحليل — ليس احتمال ربح*\n"
+    base += f"\n━━━━━━━━━━━━━━━━\n🕐 {_now()}"
+    return base
 
-━━━━━━━━━━━━━━━━
-🕐 {_now()}"""
-
-def format_tp1_hit(symbol, direction, price, pnl_pct, signal_id):
+def format_tp1_hit(symbol, direction, price, pnl_pct, signal_id, decimals=2):
     label = "BUY" if direction == "buy" else "SELL"
     return f"""🎯 *TD-K — تحقق الهدف الأول*
 
@@ -76,7 +77,7 @@ def format_tp1_hit(symbol, direction, price, pnl_pct, signal_id):
 📊 الأصل: {symbol}
 📈 الاتجاه: {label}
 🆔 الإشارة: #{signal_id}
-💵 السعر: {price:.2f}
+💵 السعر: {price:.{decimals}f}
 📈 الحركة: {pnl_pct:+.2f}%
 
 ⏳ جاري تتبع الهدف الثاني...
@@ -84,7 +85,7 @@ def format_tp1_hit(symbol, direction, price, pnl_pct, signal_id):
 ━━━━━━━━━━━━━━━━
 🕐 {_now()}"""
 
-def format_tp2_hit(symbol, direction, price, pnl_pct, signal_id):
+def format_tp2_hit(symbol, direction, price, pnl_pct, signal_id, decimals=2):
     label = "BUY" if direction == "buy" else "SELL"
     return f"""🏆 *TD-K — تحقق الهدف الثاني — إغلاق كامل*
 
@@ -92,7 +93,7 @@ def format_tp2_hit(symbol, direction, price, pnl_pct, signal_id):
 📊 الأصل: {symbol}
 📈 الاتجاه: {label}
 🆔 الإشارة: #{signal_id}
-💵 سعر الإغلاق: {price:.2f}
+💵 سعر الإغلاق: {price:.{decimals}f}
 💰 النتيجة: {pnl_pct:+.2f}%
 
 ✅ *صفقة ناجحة بالكامل*
@@ -100,7 +101,7 @@ def format_tp2_hit(symbol, direction, price, pnl_pct, signal_id):
 ━━━━━━━━━━━━━━━━
 🕐 {_now()}"""
 
-def format_sl_hit(symbol, direction, price, pnl_pct, signal_id):
+def format_sl_hit(symbol, direction, price, pnl_pct, signal_id, decimals=2):
     label = "BUY" if direction == "buy" else "SELL"
     return f"""🛑 *TD-K — ضرب وقف الخسارة*
 
@@ -108,7 +109,7 @@ def format_sl_hit(symbol, direction, price, pnl_pct, signal_id):
 📊 الأصل: {symbol}
 📈 الاتجاه: {label}
 🆔 الإشارة: #{signal_id}
-💵 سعر الوقف: {price:.2f}
+💵 سعر الوقف: {price:.{decimals}f}
 📉 النتيجة: {pnl_pct:+.2f}%
 
 ━━━━━━━━━━━━━━━━
@@ -126,3 +127,17 @@ def format_expired(symbol, direction, signal_id):
 
 ━━━━━━━━━━━━━━━━
 🕐 {_now()}"""
+
+def format_rejection(symbol, validation_score, label, breakdown, reject_reason):
+    """إشعار داخلي (للأدمن) عند رفض إشارة"""
+    lines = [f"⚪ *إشارة مرفوضة — {symbol}*",
+             "━━━━━━━━━━━━━━━━",
+             f"📊 التقييم: {validation_score:.0f}/100 — {label}",
+             f"📋 السبب: {reject_reason}",
+             ""]
+    if breakdown:
+        lines.append("*تفصيل:*")
+        for c in breakdown:
+            lines.append(f"• {c['component']}: {c['score']:.1f}/{c['max']}")
+    lines.append("━━━━━━━━━━━━━━━━")
+    return "\n".join(lines)
