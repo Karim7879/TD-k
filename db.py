@@ -1,4 +1,4 @@
-# db.py — طبقة Supabase (كل التعاملات مع قاعدة البيانات)
+# db.py — طبقة Supabase (محدّث: trial_ends_at صريح عند الإنشاء)
 from datetime import datetime, timedelta, timezone
 from config import SUPABASE_URL, SUPABASE_SERVICE_KEY, TRIAL_DAYS
 
@@ -37,8 +37,20 @@ def get_or_create_user(telegram_id, username=""):
         tid = str(telegram_id)
         res = c.table("users").select("*").eq("telegram_id", tid).execute()
         if res.data:
-            return res.data[0]
-        row = {"telegram_id": tid, "username": username}
+            u = res.data[0]
+            # إصلاح ذاتي: إذا كانت trial_ends_at فارغة، امنحه 7 أيام
+            if not u.get("is_owner") and not u.get("trial_ends_at"):
+                trial_end = (_now() + timedelta(days=TRIAL_DAYS)).isoformat()
+                c.table("users").update({"trial_ends_at": trial_end}).eq("id", u["id"]).execute()
+                u["trial_ends_at"] = trial_end
+            return u
+        # مستخدم جديد: امنحه 7 أيام صراحةً
+        trial_end = (_now() + timedelta(days=TRIAL_DAYS)).isoformat()
+        row = {
+            "telegram_id": tid,
+            "username": username,
+            "trial_ends_at": trial_end,
+        }
         res = c.table("users").insert(row).execute()
         return res.data[0] if res.data else None
     except Exception as e:
@@ -232,14 +244,15 @@ def save_backtest(period_start, period_end, total, wins, losses, expired,
         return None
 
 # ---------- PAYMENTS ----------
-def create_payment_request(user_id, plan_id, amount, tx_hash):
+def create_payment_request(user_id, plan_id, amount, tx_hash, method="usdt_trc20"):
     c = client()
     if not c:
         return None
     try:
         res = c.table("payment_requests").insert({
             "user_id": user_id, "plan_id": plan_id,
-            "amount_usdt": amount, "tx_hash": tx_hash, "status": "pending",
+            "amount_usdt": amount, "tx_hash": tx_hash,
+            "status": "pending", "method": method,
         }).execute()
         return res.data[0]["id"] if res.data else None
     except Exception as e:
