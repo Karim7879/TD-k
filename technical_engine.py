@@ -1,4 +1,4 @@
-# technical_engine.py — 12 مؤشراً بتصويت منفصل
+# technical_engine.py — 12 مؤشراً بتصويت منفصل + Supertrend + Ichimoku
 import pandas as pd
 import numpy as np
 
@@ -31,11 +31,7 @@ def add_indicators(df):
     df["BB_Lower"] = sma20 - 2 * std20
     df["BB_Width"] = (df["BB_Upper"] - df["BB_Lower"]) / sma20
 
-    tr = pd.concat([
-        high - low,
-        (high - close.shift()).abs(),
-        (low - close.shift()).abs()
-    ], axis=1).max(axis=1)
+    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
     df["ATR"] = tr.ewm(alpha=1/14, adjust=False).mean()
 
     up = high.diff()
@@ -89,10 +85,7 @@ def add_indicators(df):
     return df
 
 def detect_candles(df):
-    o = df["Open"]
-    h = df["High"]
-    l = df["Low"]
-    c = df["Close"]
+    o = df["Open"]; h = df["High"]; l = df["Low"]; c = df["Close"]
     body = (c - o).abs()
     upper = h - pd.concat([o, c], axis=1).max(axis=1)
     lower = pd.concat([o, c], axis=1).min(axis=1) - l
@@ -143,36 +136,31 @@ def indicator_votes(df):
         else:
             votes.append({"name": name, "vote": 0, "reason": neutral})
 
-    e20 = f(latest.get("EMA_20"))
-    e50 = f(latest.get("EMA_50"))
-    e200 = f(latest.get("EMA_200"))
+    e20 = f(latest.get("EMA_20")); e50 = f(latest.get("EMA_50")); e200 = f(latest.get("EMA_200"))
     add("اتجاه المتوسطات 20/50/200", e20 > e50 > e200, e20 < e50 < e200, "ترتيب صاعد", "ترتيب هابط")
 
-    macd = f(latest.get("MACD"))
-    sig = f(latest.get("MACD_Signal"))
+    macd = f(latest.get("MACD")); sig = f(latest.get("MACD_Signal"))
     add("MACD", macd > sig, macd < sig, "فوق خط الإشارة", "تحت خط الإشارة")
 
     rsi = f(latest.get("RSI"))
     add("RSI(14)", rsi >= 55, rsi <= 45, f"{rsi:.1f} زخم إيجابي", f"{rsi:.1f} زخم سلبي", f"{rsi:.1f} محايد")
 
-    k = f(latest.get("Stoch_K"))
-    dd = f(latest.get("Stoch_D"))
-    add("Stochastic", (k > dd and k < 80) or k <= 20, (k < dd and k > 20) or k >= 80, "تقاطع صاعد/تشبع بيعي", "تقاطع هابط/تشبع شرائي")
+    k = f(latest.get("Stoch_K")); dd = f(latest.get("Stoch_D"))
+    add("Stochastic", (k > dd and k < 80) or k <= 20, (k < dd and k > 20) or k >= 80,
+        "تقاطع صاعد/تشبع بيعي", "تقاطع هابط/تشبع شرائي")
 
     close = f(latest.get("Close"))
     mid = (f(latest.get("BB_Upper")) + f(latest.get("BB_Lower"))) / 2
     add("Bollinger", close > mid, close < mid, "فوق الوسط", "تحت الوسط")
 
-    adx = f(latest.get("ADX"))
-    pdi = f(latest.get("+DI"))
-    mdi = f(latest.get("-DI"))
-    add("ADX/DI", adx > 20 and pdi > mdi, adx > 20 and mdi > pdi, f"ADX {adx:.1f} +DI غالب", f"ADX {adx:.1f} -DI غالب", "اتجاه ضعيف/عرضي")
+    adx = f(latest.get("ADX")); pdi = f(latest.get("+DI")); mdi = f(latest.get("-DI"))
+    add("ADX/DI", adx > 20 and pdi > mdi, adx > 20 and mdi > pdi,
+        f"ADX {adx:.1f} +DI غالب", f"ADX {adx:.1f} -DI غالب", "اتجاه ضعيف/عرضي")
 
     stdir = f(latest.get("ST_Dir"))
     add("Supertrend", stdir == 1, stdir == -1, "صاعد", "هابط")
 
-    kij = f(latest.get("Kijun"))
-    ten = f(latest.get("Tenkan"))
+    kij = f(latest.get("Kijun")); ten = f(latest.get("Tenkan"))
     add("Ichimoku", close > kij and ten > kij, close < kij and ten < kij, "فوق كيجون", "تحت كيجون", "متذبذب")
 
     vwap = f(latest.get("VWAP"))
@@ -206,11 +194,6 @@ def analyze_timeframe(df):
         base = max(-100.0, min(100.0, base * 1.1))
     reasons = [f"{v['name']}: {v['reason']}" for v in votes if v["vote"] != 0][:8]
     return {
-        "score": round(base, 1),
-        "reasons": reasons,
-        "regime": regime,
-        "latest": d.iloc[-1],
-        "df": d,
-        "votes": votes,
-        "ind_summary": ind_summary,
+        "score": round(base, 1), "reasons": reasons, "regime": regime,
+        "latest": d.iloc[-1], "df": d, "votes": votes, "ind_summary": ind_summary,
     }
