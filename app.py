@@ -1,138 +1,176 @@
-# app.py — TD-K | Live Consensus Dashboard
+# app.py — TD-K Premium | Live Dashboard
 import streamlit as st
 import pandas as pd
 from datetime import datetime
 from streamlit_autorefresh import st_autorefresh
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
+from technical_engine import add_indicators
+from db import get_open_signals, get_recent_closed_signals, get_stats
 from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT
 
-st.set_page_config(page_title="TD-K | محلل الذهب الحي", layout="wide", page_icon="🥇")
+st.set_page_config(page_title="TD-K Premium | Live", layout="wide", page_icon="🥇")
 
 DISCLAIMER = """
-## ⚠️ سياسة الاستخدام وإخلاء المسؤولية
-قبل استخدام تطبيق **TD-K**، يجب قراءة الشروط التالية والموافقة عليها:
-
-**1. طبيعة التطبيق**: أداة تحليلية تعليمية/مساعدة تعتمد على المؤشرات الفنية ومشاعر الأخبار ونماذج التعلم الآلي وإدارة المخاطر.
-
-**2. لا يوجد ضمان للنجاح**: جميع النتائج والإشارات وخطط الصفقات تقديرية آلية، **ولا تضمن النجاح أو الربح مطلقًا**. الأسواق عالية المخاطر وقد تخسر رأس مالك بالكامل.
-
-**3. إخلاء المسؤولية**: مطورو TD-K **لا يتحملون أي مسؤولية قانونية أو مالية** عن أي خسائر مباشرة أو غير مباشرة ناتجة عن استخدام التطبيق.
-
-**4. ليست نصيحة مالية**: محتوى التطبيق ليس نصيحة استثمارية، ولا يعد بديلاً عن مستشار مالي مرخص.
-
-**5. الموافقة**: باستخدامك TD-K فإنك تقر أنك قرأت هذه السياسة وفهمتها وقبلتها بالكامل.
+## ⚠️ سياسة الاستخدام
+أداة تحليل آلية تعليمية. النتائج تقديرية ولا تضمن الربح.
+الأسواق عالية المخاطر — المستخدم وحده يتحمل كامل المسؤولية.
 """
-
 if "accepted" not in st.session_state:
     st.session_state.accepted = False
-
 if not st.session_state.accepted:
-    st.title("🥇 TD-K | محلل الذهب")
+    st.title("🥇 TD-K Premium | محلل الذهب")
     st.markdown(DISCLAIMER)
-    st.divider()
-    agree = st.checkbox("أقر بأنني قرأت سياسة الاستخدام وأوافق عليها بالكامل.")
-    if st.button("✅ موافق — ابدأ التحليل", disabled=not agree, type="primary"):
+    agree = st.checkbox("أقر بقراءة سياسة الاستخدام والموافقة عليها")
+    if st.button("✅ موافق", disabled=not agree, type="primary"):
         st.session_state.accepted = True
         st.rerun()
-    st.caption("© TD-K — جميع الحقوق محفوظة.")
     st.stop()
 
 st.sidebar.header("⚙️ التحكم")
 auto = st.sidebar.checkbox("🔄 تحديث تلقائي حي", value=True)
-interval = st.sidebar.selectbox("كل كم ثانية؟", [30, 60, 120, 300], index=1)
+interval = st.sidebar.selectbox("كل كم ثانية؟", [15, 30, 60, 120], index=1)
+tf_view = st.sidebar.selectbox("الإطار الزمني", ["15m", "1h", "4h", "1d"], index=1)
 balance = st.sidebar.number_input("رصيد الحساب ($)", 100, 1000000, DEFAULT_BALANCE, 500)
-risk_pct = st.sidebar.slider("نسبة المخاطرة لكل صفقة (%)", 0.1, 5.0, DEFAULT_RISK_PCT, 0.1)
-
+risk_pct = st.sidebar.slider("نسبة المخاطرة (%)", 0.1, 5.0, DEFAULT_RISK_PCT, 0.1)
 if auto:
-    st_autorefresh(interval=interval * 1000, key="auto_refresh")
+    st_autorefresh(interval=interval * 1000, key="live")
 
-@st.cache_data(ttl=45, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def load_market():
     return get_all_timeframes()
 
-st.title("🥇 TD-K | منظومة الإجماع الحي")
+st.title("🥇 TD-K Premium | لوحة المراقبة الحية")
 with st.spinner("جلب بيانات السوق الحية..."):
     data, meta = load_market()
 
+# ===== Live Price Ticker =====
 if meta.get("live_price"):
-    st.markdown(f"## 💵 XAU/USD: `{meta['live_price']:.2f}`")
-    c1, c2, c3 = st.columns(3)
-    c1.caption(f"🕐 وقت السعر اللحظي: {meta['live_time']}")
-    c2.caption(f"📡 المصدر: {meta['source']}")
-    c3.caption(f"🕯️ آخر شمعة 1h: {meta['last_candle_1h']} | خوف/طمع: {meta['fear_greed']} | DXY 5ي: {meta['dxy_change_5d']:+.2f}%")
-else:
-    st.error("تعذر جلب سعر لحظي موثوق حالياً. سيتم استخدام آخر شمعة متاحة.")
+    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
+    c1.markdown(f"### 💵 XAU/USD: `{meta['live_price']:.2f}`")
+    c2.caption(f"🕐 {meta['live_time']}")
+    c3.caption(f"📡 {meta['source']}")
+    c4.caption(f"😨/🤑 F&G: {meta['fear_greed']} | DXY: {meta['dxy_change_5d']:+.2f}% | 🌐 {meta['session']}")
 
 with st.spinner("تشغيل محرك الإجماع..."):
     res = evaluate(data, meta, balance, risk_pct)
 
-if not res.get("ok"):
-    st.error(res.get("error", "خطأ في التحليل"))
-    st.stop()
+if res.get("ok"):
+    d = res["decision"]
+    if d == "buy":
+        st.success(f"## 🟢 قرار حي: شراء — الثقة {res['confidence']:.0f}%")
+    elif d == "sell":
+        st.error(f"## 🔴 قرار حي: بيع — الثقة {res['confidence']:.0f}%")
+    else:
+        st.info("## ⚪ انتظار — لا يوجد إجماع كافٍ")
+    st.progress(float(min(1.0, max(0.0, (res["total"] + 100) / 200))))
+    st.caption(f"النتيجة: {res['total']:+.0f}/100 | اتفاق شراء {res['bull_weight']*100:.0f}% — بيع {res['bear_weight']*100:.0f}%")
 
-d = res["decision"]
-if d == "buy":
-    st.success(f"## 🟢 قرار: شراء — الثقة {res['confidence']:.0f}%")
-elif d == "sell":
-    st.error(f"## 🔴 قرار: بيع — الثقة {res['confidence']:.0f}%")
+# ===== Live Candlestick Chart =====
+st.subheader(f"📈 الشارت الحي — {tf_view}")
+df_chart = data.get(tf_view)
+if df_chart is not None and len(df_chart) > 20:
+    df_ind = add_indicators(df_chart.tail(150).copy())
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
+                        row_heights=[0.75, 0.25], vertical_spacing=0.04)
+    fig.add_trace(go.Candlestick(
+        x=df_ind.index, open=df_ind["Open"], high=df_ind["High"],
+        low=df_ind["Low"], close=df_ind["Close"], name="XAU",
+        increasing_line_color="#00E676", decreasing_line_color="#FF5252",
+    ), row=1, col=1)
+    if "EMA_20" in df_ind:
+        fig.add_trace(go.Scatter(x=df_ind.index, y=df_ind["EMA_20"],
+                                 line=dict(color="#FFD700", width=1), name="EMA20"), row=1, col=1)
+    if "BB_Upper" in df_ind:
+        fig.add_trace(go.Scatter(x=df_ind.index, y=df_ind["BB_Upper"],
+                                 line=dict(color="#38BDF8", width=1, dash="dot"),
+                                 showlegend=False), row=1, col=1)
+        fig.add_trace(go.Scatter(x=df_ind.index, y=df_ind["BB_Lower"],
+                                 line=dict(color="#38BDF8", width=1, dash="dot"),
+                                 showlegend=False), row=1, col=1)
+    if "RSI" in df_ind:
+        fig.add_trace(go.Scatter(x=df_ind.index, y=df_ind["RSI"],
+                                 line=dict(color="#A78BFA", width=1), name="RSI"), row=2, col=1)
+        fig.add_hline(y=70, line_dash="dot", line_color="#FF5252", row=2, col=1)
+        fig.add_hline(y=30, line_dash="dot", line_color="#00E676", row=2, col=1)
+    fig.update_layout(template="plotly_dark", height=600, margin=dict(l=0, r=0, t=10, b=0),
+                      xaxis_rangeslider_visible=False, paper_bgcolor="#0B0E14",
+                      plot_bgcolor="#0B0E14", showlegend=False)
+    st.plotly_chart(fig, use_container_width=True)
+
+# ===== Active Signals =====
+st.subheader("🎯 الإشارات النشطة (المتتبعة)")
+open_sigs = get_open_signals()
+if not open_sigs:
+    st.info("لا توجد إشارات نشطة حالياً.")
 else:
-    st.info("## ⚪ قرار: انتظار")
+    for s in open_sigs:
+        d = s["direction"]
+        entry = float(s["entry"]); sl = float(s["stop_loss"])
+        tp1 = float(s["take_profit_1"]); tp2 = float(s["take_profit_2"])
+        lp = meta.get("live_price") or entry
+        pnl_pct = ((lp - entry) / entry * 100) if d == "buy" else ((entry - lp) / entry * 100)
+        header = f"{'🟢' if d == 'buy' else '🔴'} #{s['id']} — {d.upper()} | ثقة {float(s.get('confidence') or 0):.0f}% | {s['state']}"
+        with st.expander(header, expanded=True):
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("الدخول", f"{entry:.2f}")
+            c2.metric("الحالي", f"{lp:.2f}", delta=f"{pnl_pct:+.2f}%")
+            c3.metric("وقف", f"{sl:.2f}")
+            c4.metric("هدف 1", f"{tp1:.2f}")
+            c5.metric("هدف 2", f"{tp2:.2f}")
+            if d == "buy":
+                progress = min(1.0, max(0.0, (lp - entry) / max(0.01, tp2 - entry)))
+            else:
+                progress = min(1.0, max(0.0, (entry - lp) / max(0.01, entry - tp2)))
+            st.progress(progress)
 
-st.progress(float(min(1.0, max(0.0, (res["total"] + 100) / 200))))
-st.write(
-    f"**النتيجة الإجمالية:** {res['total']:+.0f}/100 | "
-    f"**وزن الاتفاق:** شراء {res['bull_weight']*100:.0f}% — بيع {res['bear_weight']*100:.0f}%"
-)
-if d == "wait":
-    st.caption(f"⏳ {res.get('reject', '')}")
+# ===== Stats =====
+st.subheader("📊 الأداء والإحصائيات")
+stats = get_stats()
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("إجمالي مغلقة", stats["total"])
+c2.metric("نسبة النجاح", f"{stats['win_rate']}%")
+c3.metric("رابحة / خاسرة", f"{stats['wins']} / {stats['losses']}")
+c4.metric("متوسط الحركة", f"{stats['avg_pnl']:+.2f}%")
 
-st.subheader("🤝 تصويت المحركات")
-rows = []
-for e in res["engines"]:
-    rows.append({
-        "المحرك": e["name"],
-        "النتيجة": f"{e['score']:+.0f}",
-        "الموقف": {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[e["stance"]],
-        "الوزن": f"{int(e['weight']*100)}%",
-    })
-st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+closed = get_recent_closed_signals(limit=20)
+if closed:
+    rows = []
+    for s in closed:
+        emoji = "🏆" if s["state"] == "tp2_hit" else "🛑" if s["state"] == "sl_hit" else "⏳"
+        rows.append({"ID": s["id"], "الاتجاه": s["direction"].upper(),
+                     "الدخول": float(s["entry"]), "النتيجة": emoji,
+                     "حركة%": f"{float(s.get('final_pnl_pct') or 0):+.2f}%",
+                     "الثقة": f"{float(s.get('confidence') or 0):.0f}%",
+                     "أُغلقت": str(s.get("closed_at", ""))[:16]})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
-with st.expander("📊 تفاصيل تصويت المؤشرات (إجماع فني 4h+1h)"):
-    s = res["indicator_summary"]
-    st.write(f"صاعد: **{s['bull']}** | هابط: **{s['bear']}** | محايد: **{s['neutral']}** (من أصل {s['total']})")
-    if res["indicator_votes"]:
-        vrows = [{
-            "المؤشر": v["name"],
-            "التصويت": "🟢 صاعد" if v["vote"] > 0 else ("🔴 هابط" if v["vote"] < 0 else "⚪ محايد"),
-            "السبب": v["reason"],
-        } for v in res["indicator_votes"]]
-        st.dataframe(pd.DataFrame(vrows), hide_index=True, use_container_width=True)
+# ===== Engines =====
+if res.get("ok"):
+    with st.expander("🤖 تفاصيل المحركات"):
+        for e in res["engines"]:
+            st.write(f"**{e['name']}** — {e['score']:+.0f} ({e['stance']})")
+        if res.get("smc") and res["smc"].get("reasons"):
+            st.write("**Smart Money:**")
+            for r in res["smc"]["reasons"]:
+                st.write(f"• {r}")
 
-with st.expander("⏱️ الأطر الزمنية"):
-    for l in res["mtf_lines"]:
-        st.write("• " + l)
+# ===== News =====
+if res.get("ok"):
+    st.subheader("📰 آخر الأخبار")
+    sent = res["news"]
+    st.write(f"**المشاعر: {sent['avg']:+.2f}** — {sent.get('reason', '-')}")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**🟢 إيجابية**")
+        for h in sent.get("bullish", [])[:5]:
+            st.write(f"- [{h['source']}] {h['title']}")
+    with c2:
+        st.markdown("**🔴 سلبية**")
+        for h in sent.get("bearish", [])[:5]:
+            st.write(f"- [{h['source']}] {h['title']}")
 
-if res.get("plan"):
-    p = res["plan"]
-    st.subheader("📋 خطة الصفقة")
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("الدخول", f"{p['entry']:.2f}")
-    c2.metric("وقف الخسارة", f"{p['stop_loss']:.2f}")
-    c3.metric("الهدف 1 (1:2)", f"{p['take_profit_1']:.2f}")
-    c4.metric("الهدف 2 (1:3)", f"{p['take_profit_2']:.2f}")
-    c5.metric("الرافعة", p["leverage"])
-    st.caption(
-        f"حجم المركز: {p['position_units']:.3f} أونصة | المخاطرة: ${p['risk_amount']:.0f} "
-        f"({p['effective_risk_pct']:.1f}%) | كيلي: {p['kelly_fraction']*100:.1f}%"
-    )
-
-st.subheader("📰 أخبار وذكاء اصطناعي")
-sent = res["news"]
-st.write(f"المشاعر: **{sent['avg']:+.2f}** — {sent.get('reason', '-')}")
-for h in sent.get("bullish", [])[:5]:
-    st.write(f"🟢 {h['title']} [{h['source']}]")
-for h in sent.get("bearish", [])[:5]:
-    st.write(f"🔴 {h['title']} [{h['source']}]")
-
-st.caption(f"⚠️ تحليل آلي — ليست نصيحة مالية. آخر تحديث للصفحة: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+st.caption(f"⚠️ تحليل آلي — ليست نصيحة مالية. آخر تحديث: {datetime.now().strftime('%H:%M:%S')}")
