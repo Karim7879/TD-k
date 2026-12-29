@@ -1,9 +1,8 @@
-# scoring_engine.py — Strict Signal Validation Engine (100-point system)
+# scoring_engine.py — Strict Signal Validation Engine
 """
-NOT a "confidence score" — transparent 100-point validation across 10 dimensions.
-Signals only pass at 70+.
+NOT a "confidence score" — transparent validation across 9 dimensions.
+المجموع الخام من 90 ثم يحوَّل إلى 100. Signals only pass at 70+.
 
-Points:
 1. Trend (15)         - multi-timeframe directional agreement
 2. Structure (15)     - BOS/CHoCH/support-resistance alignment
 3. Smart Money (10)   - Order Blocks, FVG, Sweeps
@@ -11,9 +10,9 @@ Points:
 5. MTF (10)           - coherence across 1d/4h/1h/15m
 6. Fundamental (10)   - DXY, yields, F&G (gold only)
 7. News (10)          - sentiment + high-impact detection
-8. AI/ML (10)         - ensemble agreement
-9. Data Quality (5)   - live price + fresh candles
-10. Risk (5)          - R:R, risk_pct
+8. Data Quality (5)   - live price + fresh candles
+9. Risk (5)           - R:R, risk_pct
+(التعلم الآلي ملغى: لم يتفوق على خط الأساس)
 """
 
 def classify(score):
@@ -60,12 +59,12 @@ def _structure(smc, direction):
         return 0.0, ["لا تحليل بنية"]
     score = 0.0
     details = []
-    if smc.get("bos") == direction:
+    if smc.get("bos") == direction.replace("buy", "bullish").replace("sell", "bearish"):
         score += 6
         details.append(f"✅ BOS {direction}")
     elif smc.get("bos"):
         details.append(f"❌ BOS معاكس ({smc['bos']})")
-    if smc.get("choch") == direction:
+    if smc.get("choch") == direction.replace("buy", "bullish").replace("sell", "bearish"):
         score += 6
         details.append(f"✅ CHoCH {direction}")
     elif smc.get("choch"):
@@ -183,19 +182,7 @@ def _news(news, direction):
         details.append(f"⚠️ خبر مهم واحد — تخفيض 30%")
     return round(score, 1), details
 
-# ---------- 8. AI/ML (10) ----------
-def _ml(ml_result, direction):
-    if not ml_result:
-        return 0.0, ["لا نتيجة ML"]
-    sign = 1 if direction == "buy" else -1
-    prob_up = _f(ml_result.get("prob_up", 0.5), 0.5)
-    bias = (prob_up - 0.5) * 200.0
-    if bias * sign > 0:
-        score = min(10.0, abs(bias) / 10.0)
-        return round(score, 1), [f"✅ ML {bias:+.0f} (احتمال {prob_up*100:.0f}%)"]
-    return 0.0, [f"❌ ML {bias:+.0f} ضد (احتمال {prob_up*100:.0f}%)"]
-
-# ---------- 9. Data Quality (5) ----------
+# ---------- 8. Data Quality (5) ----------
 def _data_quality(data, meta):
     score = 0.0
     details = []
@@ -231,7 +218,7 @@ def _data_quality(data, meta):
         details.append("⚠️ تعذر فحص الحداثة")
     return round(min(5.0, score), 1), details
 
-# ---------- 10. Risk (5) ----------
+# ---------- 9. Risk (5) ----------
 def _risk(plan, risk_pct):
     if not plan:
         return 0.0, ["لا خطة صفقة"]
@@ -267,6 +254,7 @@ def evaluate_signal(data, meta, tf_results, smc, ml_result, news, plan, directio
     """
     Returns: (total_score, label, components_list)
     components_list: list of {component, score, max, details}
+    ml_result غير مستعمل، أبقيناه حتى لا يتغير استدعاء الدالة.
     """
     if direction not in ("buy", "sell"):
         return 0.0, "لا توجد إشارة معتمدة ⚪", [{
@@ -297,7 +285,6 @@ def evaluate_signal(data, meta, tf_results, smc, ml_result, news, plan, directio
     ind_s, ind_d = _indicators(tf_results, direction)
     mtf_s, mtf_d = _mtf(tf_results, direction)
     fund_s, fund_d = _fundamental(meta, direction)
-    ml_s, ml_d = _ml(ml_result, direction)
     risk_s, risk_d = _risk(plan, risk_pct)
 
     components = [
@@ -308,12 +295,12 @@ def evaluate_signal(data, meta, tf_results, smc, ml_result, news, plan, directio
         {"component": "توافق الأطر الزمنية", "score": mtf_s, "max": 10, "details": mtf_d},
         {"component": "التحليل الأساسي", "score": fund_s, "max": 10, "details": fund_d},
         {"component": "الأخبار", "score": news_score, "max": 10, "details": news_details},
-        {"component": "الذكاء الاصطناعي", "score": ml_s, "max": 10, "details": ml_d},
         {"component": "جودة البيانات", "score": dq_score, "max": 5, "details": dq_details},
         {"component": "إدارة المخاطر", "score": risk_s, "max": 5, "details": risk_d},
     ]
 
-    total = round(sum(c["score"] for c in components), 1)
+    max_total = sum(c["max"] for c in components)
+    total = round(sum(c["score"] for c in components) * 100.0 / max_total, 1)
     label, emoji = classify(total)
     return total, f"{label} {emoji}", components
 
