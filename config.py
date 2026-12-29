@@ -1,7 +1,6 @@
-# config.py — نسخة آمنة (تقرأ من .env محلياً ومن Secrets على السيرفر)
+# config.py — إعدادات المنظومة (لا تحتوي أي أسرار)
 import os
 
-# دعم ملف .env للتشغيل المحلي
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -20,21 +19,27 @@ def _get(key, default=""):
     v = os.getenv(key, "")
     return v.strip() if v and v.strip() else default
 
-# لا توجد أي مفاتيح مكتوبة هنا — كلها تأتي من .env أو GitHub/Streamlit Secrets
+# Telegram
 TELEGRAM_BOT_TOKEN = _get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = _get("TELEGRAM_CHAT_ID", "")
 ADMIN_ID = _get("ADMIN_ID", TELEGRAM_CHAT_ID)
 
+# AI
 AI_PROVIDER = _get("AI_PROVIDER", "openrouter").lower()
 OPENROUTER_API_KEY = _get("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = _get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 GROQ_API_KEY = _get("GROQ_API_KEY", "")
-GEMINI_API_KEY = _get("GEMINI_API_KEY", "")
 
+# Supabase
+SUPABASE_URL = _get("SUPABASE_URL", "")
+SUPABASE_KEY = _get("SUPABASE_KEY", "")
+SUPABASE_SERVICE_KEY = _get("SUPABASE_SERVICE_KEY", "")
+
+# Trading
 DEFAULT_BALANCE = 10000
 DEFAULT_RISK_PCT = 1.0
 SIGNAL_THRESHOLD = 25
-ALERT_COOLDOWN_HOURS = 4
-
-GIST_ID = _get("GIST_ID", "")
-GITHUB_TOKEN = _get("GITHUB_TOKEN", "")
+CONFIDENCE_AGREEMENT_MIN = 0.55
+MAX_OPEN_SIGNALS = 5
+TRIAL_DAYS = 7
+SIGNAL_EXPIRY_HOURS = 48
