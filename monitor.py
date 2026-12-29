@@ -1,11 +1,11 @@
-# monitor.py — المراقبة الحية 24/7
+# monitor.py — مراقبة 24/7 مع تقييم صارم (لا إشارة < 70)
 from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
-from notifier import send, format_signal_open
+from notifier import send, format_signal_open, format_rejection
 from tracker import check_signals
 from db import create_signal, get_open_signals, get_meta, set_meta
-from config import SIGNAL_THRESHOLD, MAX_OPEN_SIGNALS
+from config import SIGNAL_THRESHOLD, MAX_OPEN_SIGNALS, SYMBOLS, ADMIN_ID
 
 TZ = timezone(timedelta(hours=1))
 
@@ -36,32 +36,32 @@ def should_send_news():
 def mark_news_sent():
     set_meta("last_news_sent", datetime.now(timezone.utc).isoformat())
 
-def run_once():
-    data, meta = get_all_timeframes()
+def process_symbol(symbol):
+    data, meta = get_all_timeframes(symbol)
     live = meta.get("live_price")
-    print(f"[{now_alg()}] live={live} src={meta.get('source')} session={meta.get('session')}")
-
-    check_signals(live)
-
+    print(f"[{now_alg()}] {symbol} live={live} src={meta.get('source')}")
+    check_signals(live, symbol)
     if not market_is_open(meta):
-        print("⏸️ السوق مغلق — تخطي التحليل")
-        return
-
-    res = evaluate(data, meta)
+        print(f"⏸️ {symbol}: السوق مغلق")
+        return None
+    res = evaluate(data, meta, symbol=symbol)
     if not res.get("ok"):
-        print("evaluate error:", res.get("error"))
-        return
-
+        print(f"{symbol} evaluate error: {res.get('error')}")
+        return None
     d = res["decision"]
-    print(f"[{now_alg()}] decision={d} total={res['total']} conf={res['confidence']}")
-
+    vs = res.get("validation_score", 0)
+    dec = int(res.get("decimals", 2))
+    print(f"[{now_alg()}] {symbol} decision={d} score={vs:.0f} total={res['total']}")
     if d != "wait":
         open_sigs = get_open_signals()
         if len(open_sigs) >= MAX_OPEN_SIGNALS:
-            print(f"⚠️ {len(open_sigs)} إشارات مفتوحة — تخطي")
+            print(f"⚠️ {len(open_sigs)} إشارات مفتوحة — تخطي {symbol}")
+            res["decision"] = "wait"
+            res["reject"] = "الحد الأقصى للإشارات المفتوحة"
         else:
             p = res.get("plan")
             if p:
+                regime = res["tf_results"].get("1h", {}).get("regime", {}).get("trend", "")
                 smc_summary = {
                     "obs_count": len(res["smc"].get("obs", [])),
                     "fvgs_count": len(res["smc"].get("fvgs", [])),
@@ -69,29 +69,53 @@ def run_once():
                     "choch": res["smc"].get("choch"),
                     "has_sweep": bool(res["smc"].get("sweep")),
                 }
-                regime = res["tf_results"].get("1h", {}).get("regime", {}).get("trend", "")
                 sid = create_signal(
-                    "XAUUSD", d,
+                    symbol, d,
                     p["entry"], p["stop_loss"],
                     p["take_profit_1"], p["take_profit_2"],
-                    res["engines"], None, res["confidence"],
+                    res["engines"], None, vs,
                     smc_data=smc_summary,
                     market_regime=regime,
                     session=meta.get("session"),
                 )
                 if sid:
                     msg = format_signal_open(
-                        d, "XAUUSD",
+                        d, symbol,
                         p["entry"], p["stop_loss"],
                         p["take_profit_1"], p["take_profit_2"],
-                        res["engines"], res["confidence"],
+                        res["engines"], vs,
                         session=meta.get("session"),
                         regime=regime,
+                        decimals=dec,
+                        breakdown=res.get("validation_breakdown"),
+                        label=res.get("validation_label", ""),
                     )
                     if msg:
                         send(msg)
-                    print(f"✅ إشارة #{sid} أُرسلت")
+                    set_meta("last_signal_time", datetime.now(timezone.utc).isoformat())
+                    print(f"✅ إشارة #{sid} أُرسلت ({symbol}, score {vs:.0f})")
+    return res
 
+def run_once():
+    symbols = list(SYMBOLS.keys()) if SYMBOLS else ["XAUUSD"]
+    pulse_lines = [f"📡 *نبض المراقبة — {now_alg().strftime('%H:%M')}*", "━━━━━━━━━━━━━━━━"]
+    for sym in symbols:
+        try:
+            r = process_symbol(sym)
+            if r:
+                lp = r.get("live_price") or 0
+                dec = int(r.get("decimals", 2))
+                d = r["decision"]
+                emoji = {"buy": "🟢", "sell": "🔴", "wait": "⚪"}[d]
+                vs = r.get("validation_score", 0)
+                txt = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[d]
+                pulse_lines.append(f"{emoji} *{sym}* `{lp:.{dec}f}` — {vs:.0f}/100 ({txt})")
+        except Exception as e:
+            print(f"❌ {sym}: {e}")
+            pulse_lines.append(f"❌ {sym}: خطأ")
+    pulse_lines.append("━━━━━━━━━━━━━━━━")
+    pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
+    send("\n".join(pulse_lines))
     if should_send_news():
         from news_engine import build_news_message
         ok, _ = send(build_news_message())
