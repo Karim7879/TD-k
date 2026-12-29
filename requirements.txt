@@ -7,3 +7,6 @@ vaderSentiment
 yfinance
 scikit-learn
 streamlit-autorefresh
+python-dotenv
+supabase
+plotly
