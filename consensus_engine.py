@@ -1,12 +1,13 @@
 # consensus_engine.py — إجماع + نظام تقييم صارم 100 نقطة
 from technical_engine import analyze_timeframe
 from smc_engine import analyze_smc
-from ml_engine import train_and_predict
 from news_engine import get_news_summary
 from scoring_engine import evaluate_signal
+from intelligence import fetch_calendar, blackout
 
-WEIGHTS_GOLD = {"trend": 0.18, "momentum": 0.15, "smc": 0.27, "ml": 0.15, "news": 0.10, "macro": 0.15}
-WEIGHTS_FOREX = {"trend": 0.30, "momentum": 0.20, "smc": 0.30, "ml": 0.20}
+# التعلم الآلي ملغى: لم يتفوق على خط الأساس في التقييم
+WEIGHTS_GOLD = {"trend": 0.21, "momentum": 0.18, "smc": 0.32, "news": 0.12, "macro": 0.17}
+WEIGHTS_FOREX = {"trend": 0.375, "momentum": 0.25, "smc": 0.375}
 THRESHOLD = 25
 MIN_VALIDATION_SCORE = 70.0
 
@@ -61,15 +62,8 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     smc = analyze_smc(data.get("1h"), meta.get("live_price"))
     smc_score = smc["score"]
 
-    # --- ML ---
+    # --- ML ملغى ---
     ml_result = None
-    ml_score = 0.0
-    ml_reason = "غير متاح"
-    if "1d" in data and not data["1d"].empty:
-        ml_result = train_and_predict(data["1d"])
-        if ml_result:
-            ml_score = max(-100.0, min(100.0, (ml_result["prob_up"] - 0.5) * 200))
-            ml_reason = f"احتمالية الصعود {ml_result['prob_up']*100:.1f}% | دقة {ml_result['accuracy']*100:.1f}%"
 
     # --- News ---
     sent = get_news_summary()
@@ -86,8 +80,6 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
         {"key": "smc", "name": "Smart Money (OB/FVG/BOS/Sweep)", "score": round(smc_score, 1),
          "weight": weights["smc"], "stance": _stance(smc_score),
          "reasons": smc["reasons"][:4] if smc["reasons"] else ["لا مناطق SMC نشطة"]},
-        {"key": "ml", "name": "التعلم الآلي Ensemble", "score": round(ml_score, 1),
-         "weight": weights["ml"], "stance": _stance(ml_score), "reasons": [ml_reason]},
     ]
 
     if kind == "gold":
@@ -120,11 +112,13 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     max_s = max(e["score"] for e in engines)
 
     live_price = meta.get("live_price")
-    session_q = float(meta.get("session_quality", 1.0))
     decision = "wait"
     reject = ""
+    event = blackout(fetch_calendar())
 
-    if not live_price:
+    if event:
+        reject = f"خبر أمريكي قوي قريب: {event['title']}"
+    elif not live_price:
         reject = "لا يوجد سعر لحظي موثوق"
     elif total >= THRESHOLD and bull_w >= 0.55 and min_s > -60:
         decision = "buy"
@@ -154,7 +148,7 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
             sl = entry + sl_dist
             tp1 = entry - 2 * sl_dist
             tp2 = entry - 3 * sl_dist
-        eff_risk = risk_pct * (1.5 if 65 <= 100 else 1.0)
+        eff_risk = risk_pct
         risk_amount = balance * eff_risk / 100
         leverage = "1:50" if risk_pct <= 1.5 else "1:20"
         plan = {
@@ -181,7 +175,6 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     else:
         validation_reject = reject
 
-    # Compute effective confidence = validation_score (honest)
     confidence = validation_score
 
     return {
