@@ -259,28 +259,48 @@ def create_payment_request(user_id, plan_id, amount, tx_hash, method="usdt_trc20
         print("create_payment_request:", e)
         return None
 
+def _reviewer_id(c, telegram_id):
+    """reviewed_by يشير إلى users.id وليس إلى رقم تيليغرام."""
+    res = c.table("users").select("id").eq("telegram_id", str(telegram_id)).execute()
+    return res.data[0]["id"] if res.data else None
+
+def _claim_payment(c, payment_id, status, reviewed_by):
+    """يغير الحالة فقط إذا كانت الدفعة معلقة، فلا تُعالج مرتين."""
+    res = (c.table("payment_requests")
+           .update({"status": status, "reviewed_by": _reviewer_id(c, reviewed_by)})
+           .eq("id", payment_id).eq("status", "pending").execute())
+    return res.data[0] if res.data else None
+
 def approve_payment(payment_id, reviewed_by):
     c = client()
     if not c:
         return False
     try:
-        p = c.table("payment_requests").select("*").eq("id", payment_id).execute()
-        if not p.data:
+        req = _claim_payment(c, payment_id, "approved", reviewed_by)
+        if not req:
             return False
-        req = p.data[0]
-        pl = c.table("plans").select("*").eq("id", req["plan_id"]).execute()
-        if not pl.data:
-            return False
-        plan = pl.data[0]
-        ends = (_now() + timedelta(days=plan["duration_days"])).isoformat()
-        c.table("subscriptions").insert({
-            "user_id": req["user_id"], "plan_id": req["plan_id"],
-            "ends_at": ends, "status": "active",
-        }).execute()
-        c.table("payment_requests").update({
-            "status": "approved", "reviewed_by": reviewed_by,
-        }).eq("id", payment_id).execute()
+        try:
+            plan = c.table("plans").select("*").eq("id", req["plan_id"]).execute().data[0]
+            ends = (_now() + timedelta(days=plan["duration_days"])).isoformat()
+            c.table("subscriptions").insert({
+                "user_id": req["user_id"], "plan_id": req["plan_id"],
+                "ends_at": ends, "status": "active",
+            }).execute()
+        except Exception:
+            # فشل إنشاء الاشتراك: أعد الدفعة إلى المعلقة
+            c.table("payment_requests").update({"status": "pending"}).eq("id", payment_id).execute()
+            raise
         return True
     except Exception as e:
         print("approve_payment:", e)
+        return False
+
+def reject_payment(payment_id, reviewed_by):
+    c = client()
+    if not c:
+        return False
+    try:
+        return bool(_claim_payment(c, payment_id, "rejected", reviewed_by))
+    except Exception as e:
+        print("reject_payment:", e)
         return False
