@@ -1,4 +1,4 @@
-# ml_engine.py
+# ml_engine.py — Ensemble ML مع تخزين مؤقت
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, ExtraTreesClassifier, VotingClassifier
@@ -14,14 +14,12 @@ def build_features(df):
     close = df["Close"].astype(float)
     high = df["High"].astype(float)
     low = df["Low"].astype(float)
-
     for lag in [1, 2, 3, 5, 10, 20]:
         df[f"ret_{lag}d"] = close.pct_change(lag)
     df["vol_20d"] = close.pct_change().rolling(20).std()
     for p in [20, 50, 200]:
         ema = close.ewm(span=p).mean()
         df[f"dist_ema_{p}"] = (close - ema) / ema
-
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
@@ -29,12 +27,7 @@ def build_features(df):
     df["macd"] = close.ewm(span=12).mean() - close.ewm(span=26).mean()
     df["macd_signal"] = df["macd"].ewm(span=9).mean()
     df["macd_hist"] = df["macd"] - df["macd_signal"]
-
-    tr = pd.concat([
-        high - low,
-        (high - close.shift()).abs(),
-        (low - close.shift()).abs()
-    ], axis=1).max(axis=1)
+    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
     df["atr"] = tr.ewm(alpha=1/14, adjust=False).mean()
     df["atr_pct"] = df["atr"] / close
     df["hl_range"] = (high - low) / close
@@ -58,10 +51,8 @@ def train_and_predict(df):
     X = data[feature_cols].values
     y = data["target"].values
     split = int(len(X) * 0.8)
-    X_train = X[:split]
-    X_test = X[split:]
-    y_train = y[:split]
-    y_test = y[split:]
+    X_train, X_test = X[:split], X[split:]
+    y_train, y_test = y[:split], y[split:]
     scaler = StandardScaler()
     X_train_sc = scaler.fit_transform(X_train)
     X_test_sc = scaler.transform(X_test)
@@ -70,8 +61,7 @@ def train_and_predict(df):
             ("rf", RandomForestClassifier(n_estimators=200, max_depth=7, random_state=42, n_jobs=1)),
             ("gb", GradientBoostingClassifier(n_estimators=200, max_depth=5, learning_rate=0.05, random_state=42)),
             ("et", ExtraTreesClassifier(n_estimators=200, max_depth=8, random_state=42, n_jobs=1)),
-        ],
-        voting="soft",
+        ], voting="soft",
     )
     try:
         model.fit(X_train_sc, y_train)
