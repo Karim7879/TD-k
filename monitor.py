@@ -1,116 +1,103 @@
-# monitor.py
+# monitor.py — المراقبة الحية 24/7
 from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
-from consensus_engine import evaluate, format_scan_message
-from notifier import send_telegram_message, can_send_signal, mark_sent, _load_state, _save_state
+from consensus_engine import evaluate
+from notifier import send, format_signal_open
+from tracker import check_signals
+from db import create_signal, get_open_signals, get_meta, set_meta
+from config import SIGNAL_THRESHOLD, MAX_OPEN_SIGNALS
 
 TZ = timezone(timedelta(hours=1))
 
 def now_alg():
     return datetime.now(TZ)
 
-def track_active(live_price):
-    state = _load_state()
-    active = state.get("active_signals", [])
-    if not active or not live_price:
-        return
-    remaining = []
-    for sig in active:
-        d = sig["direction"]
-        hit = None
-        if d == "buy":
-            if live_price <= sig["sl"]:
-                hit = f"🛑 ضرب وقف الخسارة ({sig['sl']:.2f})"
-            elif live_price >= sig["tp2"] and not sig.get("tp2_hit"):
-                hit = f"🏆 تحقق الهدف الثاني ({sig['tp2']:.2f})"
-                sig["tp2_hit"] = True
-            elif live_price >= sig["tp1"] and not sig.get("tp1_hit"):
-                hit = f"🎯 تحقق الهدف الأول ({sig['tp1']:.2f})"
-                sig["tp1_hit"] = True
-        else:
-            if live_price >= sig["sl"]:
-                hit = f"🛑 ضرب وقف الخسارة ({sig['sl']:.2f})"
-            elif live_price <= sig["tp2"] and not sig.get("tp2_hit"):
-                hit = f"🏆 تحقق الهدف الثاني ({sig['tp2']:.2f})"
-                sig["tp2_hit"] = True
-            elif live_price <= sig["tp1"] and not sig.get("tp1_hit"):
-                hit = f"🎯 تحقق الهدف الأول ({sig['tp1']:.2f})"
-                sig["tp1_hit"] = True
-        if hit:
-            send_telegram_message(
-                f"📢 *تحديث صفقة TD-K*\n{hit}\n💵 السعر الحالي: `{live_price:.2f}`\n🕐 {now_alg().strftime('%Y-%m-%d %H:%M')}"
-            )
-        expired = False
-        try:
-            expired = (now_alg() - datetime.fromisoformat(sig["time"])) > timedelta(hours=72)
-        except Exception:
-            pass
-        done = sig.get("tp2_hit") or (hit and "وقف" in hit) or expired
-        if not done:
-            remaining.append(sig)
-    state["active_signals"] = remaining[-5:]
-    _save_state(state)
-
-def should_send_news():
-    state = _load_state()
-    last = state.get("last_news")
-    if not last:
+def market_is_open(meta):
+    last_candle = meta.get("last_candle_1h", "")
+    if not last_candle or last_candle == "-":
         return True
     try:
-        return datetime.now() - datetime.fromisoformat(last) > timedelta(hours=3)
+        lc = datetime.strptime(last_candle, "%Y-%m-%d %H:%M")
+        age_min = (now_alg().replace(tzinfo=None) - lc).total_seconds() / 60.0
+        return age_min < 180
     except Exception:
         return True
 
-def mark_news():
-    state = _load_state()
-    state["last_news"] = datetime.now().isoformat()
-    _save_state(state)
+def should_send_news():
+    last = get_meta("last_news_sent")
+    if not last:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - last_dt) > timedelta(hours=3)
+    except Exception:
+        return True
+
+def mark_news_sent():
+    set_meta("last_news_sent", datetime.now(timezone.utc).isoformat())
 
 def run_once():
     data, meta = get_all_timeframes()
     live = meta.get("live_price")
-    print(f"[{now_alg()}] live={live} src={meta.get('source')}")
-    track_active(live)
+    print(f"[{now_alg()}] live={live} src={meta.get('source')} session={meta.get('session')}")
+
+    check_signals(live)
+
+    if not market_is_open(meta):
+        print("⏸️ السوق مغلق — تخطي التحليل")
+        return
 
     res = evaluate(data, meta)
     if not res.get("ok"):
         print("evaluate error:", res.get("error"))
         return
 
-    print(f"[{now_alg()}] decision={res['decision']} total={res['total']} conf={res['confidence']}")
-
     d = res["decision"]
-    if d != "wait" and can_send_signal(d):
-        msg = "🔔 *إشارة تلقائية TD-K*\n\n" + format_scan_message(res)
-        ok, st = send_telegram_message(msg)
-        if ok:
-            mark_sent(d)
-            state = _load_state()
-            p = res["plan"]
-            state.setdefault("active_signals", []).append({
-                "direction": d,
-                "entry": p["entry"],
-                "sl": p["stop_loss"],
-                "tp1": p["take_profit_1"],
-                "tp2": p["take_profit_2"],
-                "time": datetime.now().isoformat(),
-                "tp1_hit": False,
-                "tp2_hit": False,
-            })
-            state["active_signals"] = state["active_signals"][-5:]
-            _save_state(state)
-            print("✅ تم إرسال الإشارة وحفظها للمتابعة")
+    print(f"[{now_alg()}] decision={d} total={res['total']} conf={res['confidence']}")
+
+    if d != "wait":
+        open_sigs = get_open_signals()
+        if len(open_sigs) >= MAX_OPEN_SIGNALS:
+            print(f"⚠️ {len(open_sigs)} إشارات مفتوحة — تخطي")
         else:
-            print("❌ فشل الإرسال:", st)
-    else:
-        print("لا توجد إشارة جديدة")
+            p = res.get("plan")
+            if p:
+                smc_summary = {
+                    "obs_count": len(res["smc"].get("obs", [])),
+                    "fvgs_count": len(res["smc"].get("fvgs", [])),
+                    "bos": res["smc"].get("bos"),
+                    "choch": res["smc"].get("choch"),
+                    "has_sweep": bool(res["smc"].get("sweep")),
+                }
+                regime = res["tf_results"].get("1h", {}).get("regime", {}).get("trend", "")
+                sid = create_signal(
+                    "XAUUSD", d,
+                    p["entry"], p["stop_loss"],
+                    p["take_profit_1"], p["take_profit_2"],
+                    res["engines"], None, res["confidence"],
+                    smc_data=smc_summary,
+                    market_regime=regime,
+                    session=meta.get("session"),
+                )
+                if sid:
+                    msg = format_signal_open(
+                        d, "XAUUSD",
+                        p["entry"], p["stop_loss"],
+                        p["take_profit_1"], p["take_profit_2"],
+                        res["engines"], res["confidence"],
+                        session=meta.get("session"),
+                        regime=regime,
+                    )
+                    if msg:
+                        send(msg)
+                    print(f"✅ إشارة #{sid} أُرسلت")
 
     if should_send_news():
         from news_engine import build_news_message
-        ok, st = send_telegram_message(build_news_message())
+        ok, _ = send(build_news_message())
         if ok:
-            mark_news()
-            print("✅ تم إرسال ملخص الأخبار")
+            mark_news_sent()
+            print("✅ ملخص أخبار مرسل")
 
 if __name__ == "__main__":
     run_once()
