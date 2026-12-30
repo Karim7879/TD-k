@@ -2,18 +2,18 @@ name: TD-K 24/7 Monitor + Bot
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "7,22,37,52 * * * *"
     - cron: "0 */4 * * *"
   workflow_dispatch:
 
 jobs:
   monitor:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/5 * * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7,22,37,52 * * * *'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     concurrency:
       group: tdk-monitor
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
