@@ -1,68 +1,101 @@
-# tracker.py — تتبع الصفقات الافتراضية المفتوحة
+# tracker.py — تتبع الصفقات مع استعادة ما فات أثناء انقطاع السيرفر
+import traceback
 from datetime import datetime, timezone, timedelta
-from db import get_open_signals, update_signal_state
+import store
 from notifier import send, format_tp1_hit, format_tp2_hit, format_sl_hit, format_expired
 from config import SIGNAL_EXPIRY_HOURS, SYMBOLS
-
-def _pnl_pct(entry, price, direction):
-    side = 1 if direction == "buy" else -1
-    return side * (price - entry) / entry * 100.0
 
 def _parse_time(value):
     try:
         t = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-    except Exception:
+    except (AttributeError, ValueError):
         return None
 
-def _range_since(candles, created, live):
-    """أدنى وأعلى سعر منذ فتح الإشارة. index الشموع بتوقيت UTC دون منطقة."""
-    low = high = live
-    if candles is None or created is None or candles.empty:
-        return low, high
-    start = created.astimezone(timezone.utc).replace(tzinfo=None)
-    after = candles[candles.index >= start]  # فقط الشموع التي بدأت بعد الفتح
-    if not after.empty:
-        low = min(low, float(after["Low"].min()))
-        high = max(high, float(after["High"].max()))
-    return low, high
+def _price_path(candles, created, deadline, live):
+    """الشموع بالترتيب الزمني (UTC بلا منطقة) ثم السعر الحالي."""
+    if candles is not None and created is not None and not candles.empty:
+        start = created.astimezone(timezone.utc).replace(tzinfo=None)
+        end = deadline.astimezone(timezone.utc).replace(tzinfo=None)
+        window = candles[(candles.index >= start) & (candles.index < end)]
+        for _, row in window.sort_index().iterrows():
+            yield float(row["Low"]), float(row["High"])
+    if deadline is None or datetime.now(timezone.utc) < deadline:
+        yield live, live
+
+def _queue(message):
+    items = store.load_outbox()
+    items.append(message)
+    store.save_outbox(items[-200:])
+
+def flush_outbox():
+    """يرسل الرسائل المعلقة بالترتيب؛ ما فشل يبقى للمحاولة القادمة."""
+    items = store.load_outbox()
+    while items:
+        ok, info = send(items[0])
+        if not ok:
+            print("Telegram: مؤجل —", len(items), "رسالة")
+            return False
+        items.pop(0)
+        store.save_outbox(items)
+    return True
+
+def _track_one(s, symbol, live, candles):
+    d, sid = s["direction"], s["id"]
+    side = 1 if d == "buy" else -1
+    dec = int(SYMBOLS.get(symbol, {}).get("decimals", 2))
+    entry, sl = float(s["entry"]), float(s["stop_loss"])
+    tp1, tp2 = float(s["take_profit_1"]), float(s["take_profit_2"])
+    if not (side * (entry - sl) > 0 and side * (tp1 - entry) > 0 and side * (tp2 - tp1) >= 0):
+        raise ValueError(f"أسعار غير منطقية في الإشارة #{sid}")
+
+    def pnl(price):
+        return side * (price - entry) / entry * 100.0
+
+    def move(state, price, note, message):
+        if not store.transition_signal(s, state, price, note):
+            return False
+        s["state"] = state
+        _queue(message)
+        return True
+
+    created = _parse_time(s.get("created_at"))
+    deadline = created + timedelta(hours=SIGNAL_EXPIRY_HOURS) if created else None
+
+    for low, high in _price_path(candles, created, deadline, live):
+        worst, best = (low, high) if side == 1 else (high, low)
+        # إذا لُمس الوقف والهدف في نفس الشمعة نفترض الوقف (الأسوأ)
+        if side * (worst - sl) <= 0:
+            move("sl_hit", sl, f"وقف عند {sl:.{dec}f}",
+                 format_sl_hit(symbol, d, sl, pnl(sl), sid))
+            return
+        if side * (best - tp2) >= 0:
+            move("tp2_hit", tp2, f"الهدف الثاني {tp2:.{dec}f}",
+                 format_tp2_hit(symbol, d, tp2, pnl(tp2), sid))
+            return
+        if side * (best - tp1) >= 0 and s["state"] == "open":
+            if not move("tp1_hit", tp1, f"الهدف الأول {tp1:.{dec}f}",
+                        format_tp1_hit(symbol, d, tp1, pnl(tp1), sid)):
+                return
+
+    if deadline and datetime.now(timezone.utc) >= deadline:
+        move("expired", live, "انتهت المدة", format_expired(symbol, d, sid))
 
 def check_signals(live_price, symbol="XAUUSD", candles=None):
-    """
-    يفحص إشارات هذا الرمز. candles (اختياري) تلتقط ما لُمس بين تشغيلين.
-    الذهب يُفحص بالسعر اللحظي فقط: شموعه عقود آجلة تختلف عن السعر الفوري.
-    """
+    """خطأ في صفقة لا يمنع تتبع البقية؛ يُرفع ملخص الأخطاء في النهاية."""
     if not live_price or live_price <= 0:
         return
-    cfg = SYMBOLS.get(symbol, {})
-    dec = int(cfg.get("decimals", 2))
-    if cfg.get("kind", "gold") == "gold":
-        candles = None
-    for s in get_open_signals():
+    if SYMBOLS.get(symbol, {}).get("kind", "gold") == "gold":
+        candles = None  # شموع الذهب عقود آجلة تختلف عن السعر الفوري
+    failed = []
+    for s in store.get_open_signals():
         if s.get("symbol", "XAUUSD") != symbol:
             continue
-        d, sid, state = s["direction"], s["id"], s["state"]
-        side = 1 if d == "buy" else -1
-        entry, sl = float(s["entry"]), float(s["stop_loss"])
-        tp1, tp2 = float(s["take_profit_1"]), float(s["take_profit_2"])
-        if not (side * (entry - sl) > 0 and side * (tp1 - entry) > 0 and side * (tp2 - tp1) >= 0):
-            print(f"⚠️ إشارة #{sid}: أسعار غير منطقية (تقريب في قاعدة البيانات؟) — تخطي")
-            continue
-
-        created = _parse_time(s.get("created_at") or "")
-        low, high = _range_since(candles, created, live_price)
-        worst, best = (low, high) if side == 1 else (high, low)
-
-        # إذا لُمس الوقف والهدف معًا نفترض الوقف (الأسوأ)
-        if side * (worst - sl) <= 0:
-            update_signal_state(sid, "sl_hit", sl, f"وقف عند {sl:.{dec}f}")
-            send(format_sl_hit(symbol, d, sl, _pnl_pct(entry, sl, d), sid))
-        elif side * (best - tp2) >= 0:
-            update_signal_state(sid, "tp2_hit", tp2, f"الهدف الثاني {tp2:.{dec}f}")
-            send(format_tp2_hit(symbol, d, tp2, _pnl_pct(entry, tp2, d), sid))
-        elif side * (best - tp1) >= 0 and state == "open":
-            update_signal_state(sid, "tp1_hit", tp1, f"الهدف الأول {tp1:.{dec}f}")
-            send(format_tp1_hit(symbol, d, tp1, _pnl_pct(entry, tp1, d), sid))
-        elif created and datetime.now(timezone.utc) - created > timedelta(hours=SIGNAL_EXPIRY_HOURS):
-            update_signal_state(sid, "expired", live_price, "انتهت المدة")
-            send(format_expired(symbol, d, sid))
+        try:
+            _track_one(s, symbol, live_price, candles)
+        except Exception:
+            traceback.print_exc()
+            failed.append(s.get("id"))
+    flush_outbox()
+    if failed:
+        raise RuntimeError(f"فشل تتبع الإشارات {failed}")
