@@ -8,6 +8,7 @@ from intelligence import fetch_calendar, blackout
 # التعلم الآلي ملغى: لم يتفوق على خط الأساس في التقييم
 WEIGHTS_GOLD = {"trend": 0.21, "momentum": 0.18, "smc": 0.32, "news": 0.12, "macro": 0.17}
 WEIGHTS_FOREX = {"trend": 0.375, "momentum": 0.25, "smc": 0.375}
+FOREX_NEWS_WEIGHT = 0.15  # يُطبق فقط عند توفر أخبار للزوج
 THRESHOLD = 25
 MIN_VALIDATION_SCORE = 70.0
 
@@ -28,11 +29,6 @@ def _group_from_votes(votes, names):
     bear = sum(1 for v in sub if v["vote"] < 0)
     total = len(sub)
     return max(-100.0, min(100.0, (bull - bear) / total * 100))
-
-def _inverse_news(sent):
-    """المشاعر مقاسة على الذهب: الإيجابي له يعني دولاراً أضعف، أي هبوط USDJPY."""
-    return {**sent, "avg": -sent["avg"],
-            "bullish": sent.get("bearish", []), "bearish": sent.get("bullish", [])}
 
 def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     kind = meta.get("kind", "gold")
@@ -108,6 +104,14 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
             "score": round(macro_score, 1), "weight": weights["macro"],
             "stance": _stance(macro_score),
             "reasons": [f"F&G {fg} | DXY {dxy:+.2f}% | فضة {silver:+.2f}% | عوائد {yld:+.2f}%"],
+        })
+    elif sent.get("count"):
+        for e in engines:
+            e["weight"] *= 1 - FOREX_NEWS_WEIGHT
+        engines.append({
+            "key": "news", "name": "أخبار الزوج",
+            "score": round(news_score, 1), "weight": FOREX_NEWS_WEIGHT,
+            "stance": _stance(news_score), "reasons": [sent.get("reason", "-")],
         })
 
     total = max(-100.0, min(100.0, sum(e["score"] * e["weight"] for e in engines)))
