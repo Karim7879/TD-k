@@ -1,58 +1,46 @@
-TD-K — Gold & Forex Analysis System
+# TD-K — Gold & Forex Analysis System
 
-An automated system that analyzes XAUUSD, EURUSD, GBPUSD, and USDJPY, sends signals to Telegram, tracks virtual trades until closure, and displays results on a Streamlit dashboard.
-⚠️ Disclaimer: This is an educational tool for automated analysis and does not constitute financial advice. Profits are not guaranteed, and validation scores do not represent win probability. The user is solely responsible for their trading decisions.
+An automated system that analyzes **XAUUSD, EURUSD, GBPUSD, and USDJPY**, sends signals to Telegram, tracks virtual trades until closure, and displays results on a Streamlit dashboard.
 
-Components
+> ⚠️ **Disclaimer:** An educational tool for automated analysis, not financial advice. There is no guarantee of profit, and the validation score is not a probability of success. The user is solely responsible for their decisions.
 
+## Components
 
-Component	Technology	Role
-Monitor
-	GitHub Actions	Analyzes every 5 minutes and tracks every 1 minute
-Bot
-	GitHub Actions	Handles Telegram commands and subscriptions
-Dashboard
-	Streamlit	Displays market data, signals, and accuracy
-Database
-	Supabase	Stores users, signals, and payments
-Android App
-	WebView	Accesses the dashboard and bot from mobile
+| Component | Technology | Role |
+|---|---|---|
+| Monitor | GitHub Actions | Analyzes every 5 minutes and tracks every minute |
+| Bot | GitHub Actions | Telegram commands and subscriptions |
+| Dashboard | Streamlit | Displays market, signals, and accuracy |
+| Database | Supabase | Users, signals, and payments |
+| Android App | WebView | Opens the dashboard and bot from mobile |
 
+## How Signals Are Generated
 
-How Signals Are Generated
+1. **Engines:** Multi-timeframe trend (1d, 4h, 1h, 15m), momentum, Smart Money (OB, FVG, BOS, Sweep), and news. A macro engine is added for Gold.
+2. **Pair News:** AI evaluates the impact of each news item on USD, EUR, GBP, and JPY. Its weight in Forex is 15% only when available.
+3. **Consensus:** A score of at least 25 (for Buy) or -25 (for Sell), with 55% weight agreement.
+4. **Strict Validation:** No signal below 70 out of 100.
+5. **Pause:** Near high-impact US news.
 
-1. Engines: Multi-timeframe trend (1d, 4h, 1h, 15m), momentum, Smart Money Concepts (OB, FVG, BOS, Sweep), and news sentiment. A macro engine is also included for Gold.
-2. Pair News: AI evaluates the impact of each news item on USD, EUR, GBP, and JPY. Its weight in Forex is 15%, applied only when relevant news is available.
-3. Consensus: A minimum score of 25 (for Buy) or -25 (for Sell), with at least 55% weight agreement across engines.
-4. Strict Validation: No signal is issued below a score of 70/100.
-5. Blackout Filter: Pauses signal generation near high-impact US economic news events.
+## Trade Management
 
-Trade Management
+| Item | Value |
+|---|---|
+| Stop Loss | 1.5 × ATR |
+| Take Profit 1 | Double the stop distance |
+| Take Profit 2 | Triple the stop distance |
+| Validity Duration | 48 hours |
+| Max Open Trades | 5, and one trade per symbol |
+| Daily Loss Limit | 3 losses (UTC time) |
 
+Signal states: `open`, `tp1_hit`, `tp2_hit`, `sl_hit`, `expired`, and `cancelled`.
 
-Parameter	Value
-Stop Loss
-	1.5 × ATR
-Take Profit 1
-	2× Stop Loss distance
-Take Profit 2
-	3× Stop Loss distance
-Signal Expiry
-	48 hours
-Max Open Signals
-	5 total (1 per symbol)
-Daily Loss Limit
-	3 losses (UTC time)
+## Installation
 
-Signal states: open, tp1_hit, tp2_hit, sl_hit, expired, and cancelled.
+### 1. Supabase
+Run `supabase_schema.sql` in the SQL Editor, **then run this** to store Forex prices accurately:
 
-Installation
-
-
-1. Supabase
-
-Run supabase_schema.sql in the SQL Editor, then execute the following to store Forex prices with full decimal precision:
-sql
+```sql
 alter table signals
   alter column entry type numeric(18,6),
   alter column stop_loss type numeric(18,6),
@@ -60,132 +48,92 @@ alter table signals
   alter column take_profit_2 type numeric(18,6);
 alter table signal_events
   alter column price type numeric(18,6);
-Use code with caution.
+```
 
-2. Environment Variables
+### 2. Environment Variables
+Added in **GitHub ← Settings ← Secrets and variables ← Actions**, and in **Streamlit ← Settings ← Secrets**.
 
-Add these in GitHub → Settings → Secrets and variables → Actions, and in Streamlit → Settings → Secrets.
+| Variable | Description |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Bot token from BotFather |
+| `TELEGRAM_CHAT_ID` | Chat ID that receives signals |
+| `ADMIN_ID` | Admin ID (default `TELEGRAM_CHAT_ID`) |
+| `SUPABASE_URL` | Project URL |
+| `SUPABASE_KEY` | Public key |
+| `SUPABASE_SERVICE_KEY` | Service key, **secret** |
+| `OPENROUTER_API_KEY` | AI news analysis |
+| `OPENROUTER_MODEL` | Optional |
+| `USDT_TRC20` & `BTC_ADDRESS` | Subscription receiving addresses |
 
-Variable	Description
-TELEGRAM_BOT_TOKEN
-	Bot token from BotFather
-TELEGRAM_CHAT_ID
-	Chat ID that receives signals
-ADMIN_ID
-	Admin user ID (defaults to TELEGRAM_CHAT_ID)
-SUPABASE_URL
-	Supabase project URL
-SUPABASE_KEY
-	Public anon key
-SUPABASE_SERVICE_KEY
-	Service role key (Secret)
-OPENROUTER_API_KEY
-	API key for AI news analysis
-OPENROUTER_MODEL
-	Optional custom model name
-USDT_TRC20 & BTC_ADDRESS
-	Crypto wallet addresses for receiving subscriptions
+**Do not write any key inside the code or in this file.**
 
-Never hardcode any API keys or secrets inside the code or this file.
+### 3. Streamlit
+Create an app from the repository, and set `app.py` as the main file.
 
-3. Streamlit
+### 4. GitHub Actions
 
-Deploy a new app from the repository and set app.py as the main file.
+| File | Function | Trigger |
+|---|---|---|
+| `monitor.yml` | Monitor and bot | Scheduled and manual |
+| `tests.yml` | Tests | On every push |
+| `maintenance.yml` | Code and system check | Every 6 hours, on push, or manually |
+| `backtest.yml` | Historical backtest for Gold | Manual |
+| `build-apk.yml` | Build Android app | Manual |
 
-4. GitHub Actions
+## Bot Commands
 
+| For Everyone | For Admin |
+|---|---|
+| `/start` `/status` `/subscribe` | `/users` `/pending` |
+| `/price` `/markets` `/scan` | `/approve` `/reject` |
+| `/news` `/signals` `/stats` | `/broadcast` |
+| `/paid` `/support` `/cancel` | |
 
-File	Function	Trigger
-monitor.yml
-	Monitor and bot listener	Scheduled & Manual
-tests.yml
-	Automated unit tests	On every push
-maintenance.yml
-	Code & system health check	Every 6 hours, on push, or manual
-backtest.yml
-	Historical backtest for Gold	Manual
-build-apk.yml
-	Build Android APK	Manual
+Some commands require an active subscription. The free trial is 7 days, and plans are: 15 USDT monthly, 40 for three months, and 130 annually. Payments are reviewed manually.
 
+## Project Structure
 
-Bot Commands
+| File | Role |
+|---|---|
+| `app.py` & `pages/` | Dashboard and Market Intelligence & Accuracy pages |
+| `monitor.py` | Monitoring loop |
+| `tracker.py` | Trade tracking and recovery |
+| `store.py` | Sensitive database operations |
+| `db.py` | Users, subscriptions, and statistics |
+| `bot_listener.py` | Bot commands |
+| `notifier.py` | Telegram messages |
+| `data_engine.py` | Prices and candles |
+| `consensus_engine.py` & `scoring_engine.py` | Decision and validation |
+| `technical_engine.py` & `smc_engine.py` | Technical analysis |
+| `news_engine.py` & `pair_news.py` | Gold and pair news |
+| `intelligence.py`, `reasoning.py`, & `regime.py` | Calendar and market analysis |
+| `accuracy.py` | Signal accuracy |
+| `ml_engine.py` & `evaluation.py` | Experiments and evaluation; ML is not used in decisions |
+| `maintenance.py` & `backtest.py` | Diagnostics and historical backtest |
+| `config.py` | Settings and symbols |
 
+## Tests
 
-Public Commands	Admin Commands
-/start /status /subscribe
-	/users /pending
-/price /markets /scan
-	/approve /reject
-/news /signals /stats
-	/broadcast
-/paid /support /cancel
-	
-Some commands require an active subscription. The free trial lasts 7 days, and subscription plans are: 15 USDT monthly, 40 USDT quarterly (3 months), and 130 USDT annually. Payments are reviewed manually.
-
-Project Structure
-
-
-File	Role
-app.py & pages/
-	Main dashboard, Market Intelligence, and Accuracy pages
-monitor.py
-	Main monitoring loop
-tracker.py
-	Signal tracking and state recovery
-store.py
-	Sensitive database operations
-db.py
-	Users, subscriptions, and statistics
-bot_listener.py
-	Telegram bot command handlers
-notifier.py
-	Telegram message formatting and delivery
-data_engine.py
-	Live prices and historical candles
-consensus_engine.py & scoring_engine.py
-	Decision consensus and 100-point validation
-technical_engine.py & smc_engine.py
-	Technical indicators and Smart Money analysis
-news_engine.py & pair_news.py
-	Gold and currency pair news sentiment
-intelligence.py, reasoning.py, & regime.py
-	Economic calendar and market regime analysis
-accuracy.py
-	Signal accuracy calculations
-ml_engine.py & evaluation.py
-	ML experiments and evaluation (unused in live decisions)
-maintenance.py & backtest.py
-	System diagnostics and historical backtesting
-config.py
-	Global settings and symbol configurations
-
-
-Testing
-
-bash
+```bash
 pip install -r requirements.txt pytest
 python -m pytest -q
-Use code with caution.
-Tests cover the full signal lifecycle, state recovery, simulated Telegram/database outages, pair news sentiment, and accuracy calculations.
+```
 
-Troubleshooting
+Covers trade lifecycle, recovery, simulated Telegram and database outages, pair news, and accuracy calculation.
 
+## Common Issues
 
-Issue	Solution
-ConnectError in Streamlit
-	Verify SUPABASE_URL and reboot the app
-Telegram messages not arriving
-	Check bot token, chat ID, and ensure you sent /start
-Monitor stopped
-	Check the Actions tab and trigger Run workflow manually
-Check monitor heartbeat
-	select value from system_meta where key='heartbeat';
+| Issue | Solution |
+|---|---|
+| `ConnectError` in Streamlit | Check `SUPABASE_URL` then restart the app |
+| Telegram messages not arriving | Check token, chat ID, and that you sent `/start` |
+| Monitor stopped | Review Actions then press Run workflow |
+| Monitor heartbeat | `select value from system_meta where key='heartbeat';` |
 
+## Known Limitations
 
-Known Limitations
-
-• Gold tracking relies on live spot prices and may miss brief price touches during outages.
-• GitHub Actions schedules may experience slight delays as it is not a dedicated 24/7 VPS.
-• Free price and news data providers may occasionally experience downtime or latency.
-• Historical backtesting is currently implemented for Gold only and does not guarantee future performance.
-• Engine weights have not yet been validated with extensive live trading data.
+- Gold tracking relies on live price, and may miss a touch that occurred during an outage.
+- GitHub Actions scheduling may be delayed, as it is not a permanent server.
+- Free price and news sources may fail or lag.
+- Historical backtest is for Gold only, and does not prove future performance.
+- Engine weights have not been proven with sufficient real results.
