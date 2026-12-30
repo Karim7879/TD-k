@@ -5,7 +5,7 @@ from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
 from tracker import check_signals
-from db import create_signal, get_open_signals, get_recent_closed_signals, get_meta, set_meta
+from db import create_signal, get_open_signals, get_recent_closed_signals, get_meta, set_meta, client, save_json
 from config import MAX_OPEN_SIGNALS, SYMBOLS
 
 TZ = timezone(timedelta(hours=1))
@@ -56,7 +56,7 @@ def track_signals(live, symbol, candles=None):
 def process_symbol(symbol, data, meta):
     if not market_is_open(meta):
         print(f"⏸️ {symbol}: السوق مغلق")
-        return None
+        return {"closed": True}
     res = evaluate(data, meta, symbol=symbol)
     if not res.get("ok"):
         print(f"{symbol} evaluate error: {res.get('error')}")
@@ -77,6 +77,7 @@ def process_symbol(symbol, data, meta):
             res["reject"] = "الحد الأقصى للإشارات المفتوحة"
         elif any(s.get("symbol", "XAUUSD") == symbol for s in open_sigs):
             print(f"⚠️ {symbol}: توجد إشارة مفتوحة — لا تكرار")
+            res["reject"] = "توجد إشارة مفتوحة لهذا الرمز"
         else:
             p = res.get("plan")
             if p:
@@ -115,39 +116,75 @@ def process_symbol(symbol, data, meta):
                     print(f"✅ إشارة #{sid} أُرسلت ({symbol}, score {vs:.0f})")
     return res
 
+def save_snapshot(symbol, meta, res=None, error=None):
+    """آخر ما رآه المراقب وقرره؛ اللوحة تعرضه كما هو."""
+    res = res or {}
+    snap = {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "price": meta.get("live_price"), "source": meta.get("source"),
+        "decimals": meta.get("decimals", 2), "error": error,
+        "market_closed": bool(res.get("closed")),
+        "decision": res.get("decision"), "score": res.get("validation_score", 0),
+        "reject": res.get("reject", ""), "total": res.get("total"),
+        "engines": [{k: e[k] for k in ("name", "score", "stance")} for e in res.get("engines", [])],
+        "smc": res.get("smc", {}).get("reasons", []),
+        "news": res.get("news"),
+    }
+    save_json(f"snapshot_{symbol}", snap)
+
 def run_once():
-    symbols = list(SYMBOLS.keys()) if SYMBOLS else ["XAUUSD"]
+    if not client():
+        raise SystemExit("❌ Supabase غير مضبوطة: تحقق من SUPABASE_URL و SUPABASE_SERVICE_KEY")
+    errors = {}
     pulse_lines = [f"📡 *نبض المراقبة — {now_alg().strftime('%H:%M')}*", "━━━━━━━━━━━━━━━━"]
-    for sym in symbols:
+    for sym in list(SYMBOLS):
+        meta = {}
         try:
             data, meta = get_all_timeframes(sym)
             live = meta.get("live_price")
             print(f"[{now_alg()}] {sym} live={live} src={meta.get('source')}")
+            if not live:
+                raise RuntimeError("NoData")
             track_error = track_signals(live, sym, data.get("15m"))
             if track_error:
+                errors[sym] = f"تتبع الإشارات: {track_error}"
                 pulse_lines.append(f"⚠️ {sym}: تتبع الإشارات متعطل ({track_error})")
             r = process_symbol(sym, data, meta)
-            if r:
-                lp = r.get("live_price") or 0
-                dec = int(r.get("decimals", 2))
+            if r is None:
+                raise RuntimeError("EvaluateFailed")
+            save_snapshot(sym, meta, r, errors.get(sym))
+            if not r.get("closed"):
                 d = r["decision"]
                 emoji = {"buy": "🟢", "sell": "🔴", "wait": "⚪"}[d]
-                vs = r.get("validation_score", 0)
                 txt = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[d]
-                pulse_lines.append(f"{emoji} *{sym}* `{lp:.{dec}f}` — {vs:.0f}/100 ({txt})")
+                pulse_lines.append(f"{emoji} *{sym}* `{live:.{int(meta.get('decimals', 2))}f}` — "
+                                   f"{r.get('validation_score', 0):.0f}/100 ({txt})")
         except Exception as e:
             traceback.print_exc()
+            errors[sym] = type(e).__name__
             pulse_lines.append(f"❌ {sym}: خطأ ({type(e).__name__})")
-            send(format_system_error(f"المراقبة {sym}", type(e).__name__))
+            save_snapshot(sym, meta, error=type(e).__name__)
+    save_json("heartbeat", {"time": datetime.now(timezone.utc).isoformat(), "errors": errors})
     pulse_lines.append("━━━━━━━━━━━━━━━━")
     pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
-    send("\n".join(pulse_lines))
+    if pulse_due():
+        ok, _ = send("\n".join(pulse_lines))
+        if ok:
+            set_meta("last_pulse_sent", datetime.now(timezone.utc).isoformat())
     if should_send_news():
         from news_engine import build_news_message
         ok, _ = send(build_news_message())
         if ok:
             mark_news_sent()
             print("✅ ملخص أخبار مرسل")
+
+def pulse_due():
+    """رسالة نبض كل 4 ساعات بدل كل دورة."""
+    try:
+        last = datetime.fromisoformat(get_meta("last_pulse_sent"))
+        return datetime.now(timezone.utc) - last > timedelta(hours=4)
+    except (TypeError, ValueError):
+        return True
 
 if __name__ == "__main__":
     run_once()
