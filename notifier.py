@@ -79,4 +79,36 @@ def format_signal_open(direction, symbol, entry, sl, tp1, tp2, engines, confiden
     base += f"\n━━━━━━━━━━━━━━━━\n🕐 {_now()}"
     return base
 
-def
+def _event(title, symbol, direction, signal_id, lines):
+    side = "BUY" if direction == "buy" else "SELL"
+    return "\n".join([title, "", "━━━━━━━━━━━━━━━━", f"📊 الأصل: {symbol}",
+                      f"📈 الاتجاه: {side}", f"🆔 الإشارة: #{signal_id}", *lines,
+                      "", "━━━━━━━━━━━━━━━━", f"🕐 {_now()}"])
+
+def format_tp1_hit(symbol, direction, price, pnl_pct, signal_id, decimals=None):
+    return _event("🎯 *TD-K — تحقق الهدف الأول*", symbol, direction, signal_id,
+                  [f"💵 السعر: {_fmt(symbol, price, decimals)}", f"📈 الحركة: {pnl_pct:+.2f}%",
+                   "⏳ جاري تتبع الهدف الثاني..."])
+
+def format_tp2_hit(symbol, direction, price, pnl_pct, signal_id, decimals=None):
+    return _event("🏆 *TD-K — تحقق الهدف الثاني — إغلاق*", symbol, direction, signal_id,
+                  [f"💵 سعر الإغلاق: {_fmt(symbol, price, decimals)}", f"💰 النتيجة: {pnl_pct:+.2f}%"])
+
+def format_sl_hit(symbol, direction, price, pnl_pct, signal_id, decimals=None):
+    return _event("🛑 *TD-K — ضرب وقف الخسارة*", symbol, direction, signal_id,
+                  [f"💵 سعر الوقف: {_fmt(symbol, price, decimals)}", f"📉 النتيجة: {pnl_pct:+.2f}%"])
+
+def format_expired(symbol, direction, signal_id):
+    return _event("⏳ *TD-K — انتهت صلاحية إشارة*", symbol, direction, signal_id,
+                  [f"📋 السبب: مرور {SIGNAL_EXPIRY_HOURS} ساعة دون تحقيق الهدف"])
+
+def format_rejection(symbol, validation_score, label, breakdown, reject_reason):
+    """إشعار داخلي (للأدمن) عند رفض إشارة"""
+    lines = [f"⚪ *إشارة مرفوضة — {symbol}*", "━━━━━━━━━━━━━━━━",
+             f"📊 التقييم: {validation_score:.0f}/100 — {label}", f"📋 السبب: {reject_reason}"]
+    for c in breakdown or []:
+        lines.append(f"• {c['component']}: {c['score']:.1f}/{c['max']}")
+    return "\n".join(lines)
+
+def format_system_error(where, error_name):
+    return f"🚨 *TD-K — خطأ في النظام*\n📍 {where}\n⚠️ {error_name}\n🕐 {_now()}"
