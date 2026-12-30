@@ -5,16 +5,12 @@ on:
     - cron: "7,22,37,52 * * * *"
     - cron: "0 */4 * * *"
   workflow_dispatch:
-    inputs:
-      job:
-        description: "all أو monitor"
-        default: "all"
 
 jobs:
   monitor:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7,22,37,52 * * * *'
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 350
     concurrency:
       group: tdk-monitor
       cancel-in-progress: false
@@ -34,17 +30,18 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           AI_PROVIDER: openrouter
+          MONITOR_LOOP_MINUTES: "330"
           USDT_TRC20: ${{ secrets.USDT_TRC20 }}
           BTC_ADDRESS: ${{ secrets.BTC_ADDRESS }}
         run: python monitor.py
 
   bot:
-    if: (github.event_name == 'workflow_dispatch' && inputs.job != 'monitor') || github.event.schedule == '0 */4 * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 */4 * * *'
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     concurrency:
       group: tdk-bot
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
