@@ -29,6 +29,11 @@ def _group_from_votes(votes, names):
     total = len(sub)
     return max(-100.0, min(100.0, (bull - bear) / total * 100))
 
+def _inverse_news(sent):
+    """المشاعر مقاسة على الذهب: الإيجابي له يعني دولاراً أضعف، أي هبوط USDJPY."""
+    return {**sent, "avg": -sent["avg"],
+            "bullish": sent.get("bearish", []), "bearish": sent.get("bullish", [])}
+
 def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     kind = meta.get("kind", "gold")
     weights = WEIGHTS_GOLD if kind == "gold" else WEIGHTS_FOREX
@@ -67,6 +72,8 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
 
     # --- News ---
     sent = get_news_summary()
+    if symbol == "USDJPY":
+        sent = _inverse_news(sent)
     news_score = max(-100.0, min(100.0, sent["avg"] * 100))
 
     # --- Engines list ---
