@@ -1,4 +1,5 @@
 # db.py — طبقة Supabase (محدّث: trial_ends_at صريح عند الإنشاء)
+import json
 from datetime import datetime, timedelta, timezone
 from config import SUPABASE_URL, SUPABASE_SERVICE_KEY, TRIAL_DAYS
 
@@ -222,6 +223,24 @@ def set_meta(key, value):
         }).execute()
     except Exception as e:
         print("set_meta:", e)
+
+# ---------- SNAPSHOTS (ذاكرة المراقب) ----------
+def save_json(key, obj):
+    """على عكس set_meta: يرفع الخطأ حتى لا يفشل المراقب بصمت."""
+    c = client()
+    if not c:
+        raise RuntimeError("Supabase غير متصلة")
+    c.table("system_meta").upsert({
+        "key": key, "value": json.dumps(obj, ensure_ascii=False, default=float),
+        "updated_at": _now().isoformat()
+    }).execute()
+
+def load_json(key):
+    v = get_meta(key)
+    try:
+        return json.loads(v) if v else None
+    except ValueError:
+        return None
 
 # ---------- BACKTEST ----------
 def save_backtest(period_start, period_end, total, wins, losses, expired,
