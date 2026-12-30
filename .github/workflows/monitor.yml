@@ -5,6 +5,10 @@ on:
     - cron: "7,22,37,52 * * * *"
     - cron: "0 */4 * * *"
   workflow_dispatch:
+    inputs:
+      job:
+        description: "all أو monitor"
+        default: "all"
 
 jobs:
   monitor:
@@ -35,7 +39,7 @@ jobs:
         run: python monitor.py
 
   bot:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 */4 * * *'
+    if: (github.event_name == 'workflow_dispatch' && inputs.job != 'monitor') || github.event.schedule == '0 */4 * * *'
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     concurrency:
