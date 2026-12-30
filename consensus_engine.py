@@ -1,7 +1,7 @@
 # consensus_engine.py — إجماع + نظام تقييم صارم 100 نقطة
 from technical_engine import analyze_timeframe
 from smc_engine import analyze_smc
-from news_engine import get_news_summary
+from pair_news import get_pair_news
 from scoring_engine import evaluate_signal
 from intelligence import fetch_calendar, blackout
 
@@ -71,9 +71,7 @@ def evaluate(data, meta, balance=10000, risk_pct=1.0, symbol="XAUUSD"):
     ml_result = None
 
     # --- News ---
-    sent = get_news_summary()
-    if symbol == "USDJPY":
-        sent = _inverse_news(sent)
+    sent = get_pair_news(symbol)
     news_score = max(-100.0, min(100.0, sent["avg"] * 100))
 
     # --- Engines list ---
