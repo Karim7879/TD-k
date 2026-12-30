@@ -1,4 +1,7 @@
 # monitor.py — مراقبة 24/7 مع تقييم صارم (لا إشارة < 70)
+import json
+import os
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
@@ -25,18 +28,89 @@ def market_is_open(meta):
     except Exception:
         return True
 
-def should_send_news():
-    last = get_meta("last_news_sent")
-    if not last:
-        return True
+def alert_new_news():
+    """يرسل الأخبار التي لم تُرسل من قبل فقط."""
+    from news_engine import get_news_summary
+    digest = get_news_summary().get("digest", [])
     try:
-        last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
-        return (datetime.now(timezone.utc) - last_dt) > timedelta(hours=3)
-    except Exception:
-        return True
+        seen = json.loads(get_meta("news_seen") or "[]")
+    except ValueError:
+        seen = []
+    fresh = [n for n in digest if n["title"] not in seen]
+    if not fresh:
+        return
+    lines = ["📰 *أخبار جديدة — TD-K*"]
+    for n in fresh[:4]:
+        mark = "🟢" if n["score"] > 0.1 else "🔴" if n["score"] < -0.1 else "⚪"
+        lines.append(f"\n{mark} {n.get('ar') or n['en']}\nالمصدر: {n['source']} {n.get('importance', '')}")
+    lines.append("\nالعلامة = التأثير المقدر على الذهب")
+    ok, _ = send("\n".join(lines))
+    if ok:
+        set_meta("news_seen", json.dumps((seen + [n["title"] for n in fresh])[-100:], ensure_ascii=False))
 
-def mark_news_sent():
-    set_meta("last_news_sent", datetime.now(timezone.utc).isoformat())
+_last_error = {}
+
+def alert_error(where, error_name):
+    """تنبيه فوري، مرة كل 30 دقيقة لنفس الخطأ."""
+    key = f"{where}:{error_name}"
+    if time.time() - _last_error.get(key, 0) > 1800:
+        _last_error[key] = time.time()
+        send(format_system_error(where, error_name))
+
+def safe(where, fn, *args, **kwargs):
+    """خطأ في جزء لا يوقف بقية المراقبة."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        traceback.print_exc()
+        alert_error(where, type(e).__name__)
+        return None
+
+def report_open_trades(symbol, live):
+    """تحذير عند الاقتراب من الوقف، وتقرير كل ساعة عن كل صفقة مفتوحة."""
+    for s in get_open_signals():
+        if s.get("symbol", "XAUUSD") != symbol or not live:
+            continue
+        side = 1 if s["direction"] == "buy" else -1
+        entry, sl = float(s["entry"]), float(s["stop_loss"])
+        risk = side * (entry - sl)
+        if risk <= 0:
+            continue
+        r = side * (live - entry) / risk  # الربح أو الخسارة بوحدات المخاطرة
+        dec = int(SYMBOLS.get(symbol, {}).get("decimals", 2))
+        text = (f"#{s['id']} {symbol} {s['direction'].upper()}\n"
+                f"الدخول {entry:.{dec}f} | الآن {live:.{dec}f} | الوقف {sl:.{dec}f}\n"
+                f"النتيجة: {r:+.2f} من المخاطرة")
+        if r <= -0.7 and not get_meta(f"warned_{s['id']}"):
+            ok, _ = send("⚠️ *اقتراب من وقف الخسارة*\n" + text)
+            if ok:
+                set_meta(f"warned_{s['id']}", "1")
+        last = get_meta(f"report_{s['id']}")
+        if not last or time.time() - float(last) >= 3600:
+            ok, _ = send("📌 *متابعة صفقة مفتوحة*\n" + text)
+            if ok:
+                set_meta(f"report_{s['id']}", time.time())
+
+def track_open_only():
+    """بين دورات التحليل: تتبع رموز الصفقات المفتوحة فقط."""
+    for sym in {s.get("symbol", "XAUUSD") for s in get_open_signals()}:
+        data, meta = get_all_timeframes(sym)
+        error = track_signals(meta.get("live_price"), sym, data.get("15m"))
+        if error:
+            alert_error(f"تتبع {sym}", error)
+        report_open_trades(sym, meta.get("live_price"))
+
+def run_forever(minutes):
+    """تتبع كل دقيقة، وتحليل كامل وأخبار كل 5 دقائق."""
+    end, next_scan = time.time() + minutes * 60, 0
+    while time.time() < end:
+        started = time.time()
+        if started >= next_scan:
+            next_scan = started + 300
+            safe("التحليل", run_once)
+        else:
+            safe("التتبع", track_open_only)
+        time.sleep(max(5, 60 - (time.time() - started)))
 
 def daily_loss_limit_reached():
     today = datetime.now(timezone.utc).date().isoformat()
@@ -152,7 +226,10 @@ def run_once():
             r = process_symbol(sym, data, meta)
             if r is None:
                 raise RuntimeError("EvaluateFailed")
-            save_snapshot(sym, meta, r, errors.get(sym))
+            safe("حفظ اللقطة", save_snapshot, sym, meta, r, errors.get(sym))
+            if errors.get(sym):
+                alert_error(sym, errors[sym])
+            safe(f"متابعة {sym}", report_open_trades, sym, live)
             if not r.get("closed"):
                 d = r["decision"]
                 emoji = {"buy": "🟢", "sell": "🔴", "wait": "⚪"}[d]
@@ -163,20 +240,16 @@ def run_once():
             traceback.print_exc()
             errors[sym] = type(e).__name__
             pulse_lines.append(f"❌ {sym}: خطأ ({type(e).__name__})")
-            save_snapshot(sym, meta, error=type(e).__name__)
-    save_json("heartbeat", {"time": datetime.now(timezone.utc).isoformat(), "errors": errors})
+            alert_error(f"المراقبة {sym}", type(e).__name__)
+            safe("حفظ اللقطة", save_snapshot, sym, meta, error=type(e).__name__)
+    safe("نبض النظام", save_json, "heartbeat", {"time": datetime.now(timezone.utc).isoformat(), "errors": errors})
     pulse_lines.append("━━━━━━━━━━━━━━━━")
     pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
     if pulse_due():
         ok, _ = send("\n".join(pulse_lines))
         if ok:
             set_meta("last_pulse_sent", datetime.now(timezone.utc).isoformat())
-    if should_send_news():
-        from news_engine import build_news_message
-        ok, _ = send(build_news_message())
-        if ok:
-            mark_news_sent()
-            print("✅ ملخص أخبار مرسل")
+    safe("الأخبار", alert_new_news)
 
 def pulse_due():
     """رسالة نبض كل 4 ساعات بدل كل دورة."""
@@ -187,4 +260,8 @@ def pulse_due():
         return True
 
 if __name__ == "__main__":
-    run_once()
+    loop_minutes = int(os.getenv("MONITOR_LOOP_MINUTES", "0"))
+    if loop_minutes:
+        run_forever(loop_minutes)
+    else:
+        run_once()
