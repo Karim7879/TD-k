@@ -9,7 +9,8 @@ from plotly.subplots import make_subplots
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from technical_engine import add_indicators
-from db import get_open_signals, get_recent_closed_signals, get_stats, client
+from db import get_recent_closed_signals, get_stats, client
+from store import get_open_signals
 from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT, SYMBOLS
 
 st.set_page_config(page_title="TD-K Premium | Live", layout="wide", page_icon="🥇")
@@ -111,7 +112,11 @@ def live_price(symbol):
 connected = client() is not None
 if not connected:
     st.error("قاعدة البيانات غير متصلة: أضف SUPABASE_URL و SUPABASE_SERVICE_KEY في Secrets.")
-open_sigs = get_open_signals()
+try:
+    open_sigs = get_open_signals()
+except Exception as e:
+    open_sigs, connected = [], False
+    st.error(f"تعذر قراءة الإشارات: {type(e).__name__}")
 if not connected:
     pass
 elif not open_sigs:
