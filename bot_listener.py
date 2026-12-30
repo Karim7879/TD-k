@@ -492,6 +492,24 @@ def _get_data(symbol):
     except TypeError:
         return get_all_timeframes()
 
+def cmd_price(chat_id, symbol="XAUUSD"):
+    if symbol not in SYMBOLS:
+        send(chat_id, f"⚠️ الرمز غير مدعوم. المتاح: {', '.join(SYMBOLS.keys())}")
+        return
+    try:
+        data, meta = _get_data(symbol)
+        lp = meta.get("live_price")
+        if not lp:
+            send(chat_id, "⚠️ تعذر جلب السعر")
+            return
+        dec = int(SYMBOLS[symbol].get("decimals", 2))
+        send(chat_id,
+             f"💵 *{symbol}:* `{lp:.{dec}f}`\n"
+             f"🕐 {meta.get('live_time', '-')}\n"
+             f"🌐 {meta.get('session', '-')}")
+    except Exception as e:
+        send(chat_id, f"❌ خطأ: {e}")
+
 def run_scan(chat_id, symbol="XAUUSD"):
     dec = SYMBOLS.get(symbol, {"decimals": 2})["decimals"]
     send(chat_id, f"⏳ تحليل حي لـ {symbol}... (20–60 ثانية)")
@@ -636,7 +654,7 @@ def handle_command(text, chat_id, username=""):
             f"/scan eurusd — تحليل رمز محدد\n"
             f"/markets — حالة كل الرموز\n"
             f"/news — الأخبار\n"
-            f"/price — السعر\n"
+            f"/price eurusd — سعر رمز محدد\n"
             f"/subscribe — الاشتراك\n"
             f"/support — الدعم\n"
             f"/status — حالة الحساب"
@@ -700,15 +718,7 @@ def handle_command(text, chat_id, username=""):
         return
 
     if cmd == "price":
-        try:
-            data, meta = _get_data("XAUUSD")
-            lp = meta.get("live_price")
-            if lp:
-                send(chat_id, f"💵 *XAU/USD:* `{lp:.2f}`\n🕐 {meta.get('live_time', '-')}\n🌐 {meta.get('session', '-')}")
-            else:
-                send(chat_id, "⚠️ تعذر جلب السعر")
-        except Exception as e:
-            send(chat_id, f"❌ خطأ: {e}")
+        cmd_price(chat_id, words[1].upper() if len(words) >= 2 else "XAUUSD")
         return
 
     if cmd == "news":
@@ -741,10 +751,11 @@ def handle_command(text, chat_id, username=""):
         for s in open_sigs:
             d = s["direction"]
             sym = s.get("symbol", "XAUUSD")
+            dec = int(SYMBOLS.get(sym, {}).get("decimals", 2))
             lines.append(f"#{s['id']} | {sym} | {'🟢' if d == 'buy' else '🔴'} {d.upper()} | تقييم {float(s.get('confidence') or 0):.0f}")
-            lines.append(f"  💵 {float(s['entry']):.2f} | 🛑 {float(s['stop_loss']):.2f}")
-            lines.append(f"  🎯 {float(s['take_profit_1']):.2f} / {float(s['take_profit_2']):.2f}")
-            lines.append(f"  الحالة: {s['state']}")
+            lines.append(f"  💵 {float(s['entry']):.{dec}f} | 🛑 {float(s['stop_loss']):.{dec}f}")
+            lines.append(f"  🎯 {float(s['take_profit_1']):.{dec}f} / {float(s['take_profit_2']):.{dec}f}")
+            lines.append(f"  الحالة: `{s['state']}`")
         send(chat_id, "\n".join(lines))
         return
 
