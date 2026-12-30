@@ -14,6 +14,7 @@ except ImportError:
 TZ_ALG = timezone(timedelta(hours=1))
 MAX_RUN_SECONDS = 5 * 3600 + 1500
 PENDING_TTL_MIN = 30
+ADMIN_COMMANDS = ("stats", "signals", "users", "pending", "approve", "reject", "broadcast")
 
 PAYMENT_METHODS = {
     "trc20": {"label": "USDT (TRC20)", "emoji": "💵", "address": lambda: USDT_TRC20},
@@ -436,16 +437,10 @@ def cmd_pending(chat_id):
         ])
     send(chat_id, "\n".join(lines), inline=inline)
 
-def cmd_approve(chat_id, raw):
+def _approve(chat_id, req_id):
     from db import approve_payment, client
-    parts = raw.split()
-    if len(parts) < 2 or not parts[1].isdigit():
-        send(chat_id, "📝 الصيغة: `/approve رقم_الطلب`")
-        return
-    req_id = int(parts[1])
-    ok = approve_payment(req_id, chat_id)
-    if not ok:
-        send(chat_id, f"⚠️ لم يتم العثور على الطلب #{req_id}.")
+    if not approve_payment(req_id, chat_id):
+        send(chat_id, f"⚠️ فشل اعتماد #{req_id} (غير موجود أو عولج سابقاً).")
         return
     send(chat_id, f"✅ تم اعتماد الدفعة #{req_id}.")
     try:
@@ -455,26 +450,40 @@ def cmd_approve(chat_id, raw):
             uid = res.data[0]["user_id"]
             u = c.table("users").select("telegram_id").eq("id", uid).execute()
             if u.data:
-                tg = u.data[0]["telegram_id"]
-                send(tg, "🎉 *تم تفعيل اشتراكك في TD-K Premium!*\n/scan للبدء.")
+                send(u.data[0]["telegram_id"], "🎉 *تم تفعيل اشتراكك في TD-K Premium!*\n/scan للبدء.")
     except Exception:
         pass
 
-def cmd_reject(chat_id, raw):
+def _reject(chat_id, req_id):
     from db import client
+    c = client()
+    if not c:
+        send(chat_id, "❌ قاعدة البيانات غير متصلة.")
+        return
+    try:
+        # يرفض الدفعات المعلقة فقط
+        res = (c.table("payment_requests").update({"status": "rejected"})
+               .eq("id", req_id).eq("status", "pending").execute())
+        if res.data:
+            send(chat_id, f"✅ تم رفض الطلب #{req_id}.")
+        else:
+            send(chat_id, f"⚠️ الطلب #{req_id} غير موجود أو عولج سابقاً.")
+    except Exception as e:
+        send(chat_id, f"❌ خطأ: {e}")
+
+def cmd_approve(chat_id, raw):
+    parts = raw.split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        send(chat_id, "📝 الصيغة: `/approve رقم_الطلب`")
+        return
+    _approve(chat_id, int(parts[1]))
+
+def cmd_reject(chat_id, raw):
     parts = raw.split()
     if len(parts) < 2 or not parts[1].isdigit():
         send(chat_id, "📝 الصيغة: `/reject رقم_الطلب`")
         return
-    req_id = int(parts[1])
-    c = client()
-    if not c:
-        return
-    try:
-        c.table("payment_requests").update({"status": "rejected", "reviewed_by": chat_id}).eq("id", req_id).execute()
-        send(chat_id, f"✅ تم رفض الطلب #{req_id}.")
-    except Exception as e:
-        send(chat_id, f"❌ خطأ: {e}")
+    _reject(chat_id, int(parts[1]))
 
 def _get_data(symbol):
     from data_engine import get_all_timeframes
@@ -569,7 +578,8 @@ def cmd_markets(chat_id):
             vs = res.get("validation_score", 0)
             txt = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[d]
             lines.append(f"{emoji} *{sym}* {lp_str} — تقييم {vs:.0f}/100 ({txt})")
-        except Exception:
+        except Exception as e:
+            print("markets error:", sym, e)
             lines.append(f"• *{sym}*: ❌ خطأ")
     lines += ["━━━━━━━━━━━━━━━━", "ℹ️ لا إشارة إلا عند تقييم ≥ 70/100"]
     send(chat_id, "\n".join(lines))
@@ -581,6 +591,8 @@ def handle_command(text, chat_id, username=""):
     get_or_create_user(chat_id, username)
     raw = text.strip()
     norm = raw.lower().lstrip("/")
+    words = norm.split()
+    cmd = words[0].split("@")[0] if words else ""  # الأمر دون ما بعده
     admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
 
     # ==== رسائل غير أوامر (TX أو دعم) ====
@@ -598,10 +610,10 @@ def handle_command(text, chat_id, username=""):
         return
 
     # ==== إذا أرسل أمراً، ألغِ حالة الدعم المنتظرة ====
-    if _is_awaiting_support(chat_id) and norm not in ("support", "cancel"):
+    if _is_awaiting_support(chat_id) and cmd not in ("support", "cancel"):
         _clear_awaiting_support(chat_id)
 
-    if norm in ["start", "help", "❓ مساعدة", "مساعدة"]:
+    if cmd in ("start", "help", "مساعدة"):
         st = subscription_status(chat_id)
         t = st.get("type")
         if t == "owner":
@@ -632,13 +644,13 @@ def handle_command(text, chat_id, username=""):
         send(chat_id, welcome, remove_keyboard=True)
         return
 
-    if norm == "cancel":
+    if cmd == "cancel":
         _clear_pending(chat_id)
         _clear_awaiting_support(chat_id)
         send(chat_id, "✅ تم إلغاء العملية.")
         return
 
-    if norm == "status":
+    if cmd == "status":
         st = subscription_status(chat_id)
         t = st.get("type", "unknown")
         if t == "owner":
@@ -653,16 +665,16 @@ def handle_command(text, chat_id, username=""):
             send(chat_id, "🆕 أرسل /start للتسجيل")
         return
 
-    if norm == "subscribe":
+    if cmd == "subscribe":
         cmd_subscribe(chat_id)
         return
 
-    if norm.startswith("paid"):
+    if cmd == "paid":
         cmd_paid_direct(chat_id, raw, username)
         return
 
     # ==== Support (متاح حتى بعد انتهاء الصلاحية) ====
-    if norm == "support" or norm.startswith("support "):
+    if cmd == "support":
         parts = raw.split(maxsplit=1)
         if len(parts) >= 2 and parts[1].strip():
             message = parts[1].strip()
@@ -677,16 +689,17 @@ def handle_command(text, chat_id, username=""):
                  "❌ للإلغاء: /cancel")
         return
 
+    # ==== أوامر الإدارة: تُمنع عن غير الأدمن ====
+    if cmd in ADMIN_COMMANDS and not admin:
+        send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
+        return
+
     # ==== فحص الصلاحية للأوامر التحليلية ====
     if not admin and not has_active_access(chat_id):
-        st = subscription_status(chat_id)
-        if st.get("type") == "trial":
-            send(chat_id, f"🎁 تجربتك متبقٍ {st.get('days_left', 0)} يوم")
-            return
         send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/Subscribe للتجديد")
         return
 
-    if norm == "price":
+    if cmd == "price":
         try:
             data, meta = _get_data("XAUUSD")
             lp = meta.get("live_price")
@@ -698,16 +711,15 @@ def handle_command(text, chat_id, username=""):
             send(chat_id, f"❌ خطأ: {e}")
         return
 
-    if norm == "news":
+    if cmd == "news":
         send(chat_id, "⏳ جاري جلب الأخبار...")
         from news_engine import build_news_message
         send(chat_id, build_news_message())
         return
 
-    if norm == "scan":
-        parts = raw.split()
-        if len(parts) >= 2:
-            sym = parts[1].upper()
+    if cmd == "scan":
+        if len(words) >= 2:
+            sym = words[1].upper()
             if sym in SYMBOLS:
                 run_scan(chat_id, sym)
             else:
@@ -716,16 +728,11 @@ def handle_command(text, chat_id, username=""):
             cmd_scan_all(chat_id)
         return
 
-    if norm == "markets":
+    if cmd == "markets":
         cmd_markets(chat_id)
         return
 
-    if norm in ("stats", "signals", "users", "pending", "approve", "reject", "broadcast"):
-        if not admin:
-            send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
-            return
-
-    if norm == "signals":
+    if cmd == "signals":
         open_sigs = get_open_signals()
         if not open_sigs:
             send(chat_id, "⚪ لا توجد إشارات نشطة حالياً")
@@ -741,7 +748,7 @@ def handle_command(text, chat_id, username=""):
         send(chat_id, "\n".join(lines))
         return
 
-    if norm == "stats":
+    if cmd == "stats":
         st = get_stats()
         send(chat_id,
              f"📊 *إحصائيات المنظومة:*\n"
@@ -752,7 +759,7 @@ def handle_command(text, chat_id, username=""):
              f"💰 متوسط الحركة: {st['avg_pnl']:+.2f}%")
         return
 
-    if norm == "users":
+    if cmd == "users":
         try:
             from db import client
             c = client()
@@ -770,27 +777,30 @@ def handle_command(text, chat_id, username=""):
             send(chat_id, f"❌ {e}")
         return
 
-    if norm == "pending":
+    if cmd == "pending":
         cmd_pending(chat_id)
         return
 
-    if norm.startswith("approve"):
+    if cmd == "approve":
         cmd_approve(chat_id, raw)
         return
 
-    if norm.startswith("reject"):
+    if cmd == "reject":
         cmd_reject(chat_id, raw)
         return
 
-    if norm.startswith("broadcast "):
-        msg_text = raw.split(" ", 1)[1]
+    if cmd == "broadcast":
+        parts = raw.split(maxsplit=1)
+        if len(parts) < 2:
+            send(chat_id, "📝 الصيغة: `/broadcast الرسالة`")
+            return
         try:
             from db import client
             c = client()
             res = c.table("users").select("telegram_id").execute()
             sent = 0
             for u in (res.data or []):
-                send(u["telegram_id"], f"📢 *رسالة من الإدارة:*\n{msg_text}")
+                send(u["telegram_id"], f"📢 *رسالة من الإدارة:*\n{parts[1]}")
                 sent += 1
             send(chat_id, f"✅ أُرسلت إلى {sent} مستخدم.")
         except Exception as e:
@@ -820,52 +830,26 @@ def handle_callback(cb):
     if data.startswith("sm_"):
         try:
             parts = data.replace("sm_", "").split("_")
-            plan_id = int(parts[0])
-            method = parts[1]
-            show_address(chat_id, plan_id, method)
+            show_address(chat_id, int(parts[0]), parts[1])
         except Exception:
             pass
         return
     if data.startswith("sc_"):
         try:
             parts = data.replace("sc_", "").split("_")
-            plan_id = int(parts[0])
-            method = parts[1]
-            prompt_tx(chat_id, plan_id, method)
+            prompt_tx(chat_id, int(parts[0]), parts[1])
         except Exception:
             pass
         return
 
     # === أوامر الأدمن (approve/reject) ===
-    from db import is_owner, approve_payment, client
-    admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
-    if not admin:
+    from db import is_owner
+    if not (is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)):
         return
     if data.startswith("approve_"):
-        req_id = int(data.replace("approve_", ""))
-        ok = approve_payment(req_id, chat_id)
-        if ok:
-            send(chat_id, f"✅ تم اعتماد الدفعة #{req_id}.")
-            try:
-                c = client()
-                res = c.table("payment_requests").select("user_id").eq("id", req_id).execute()
-                if res.data:
-                    uid = res.data[0]["user_id"]
-                    u = c.table("users").select("telegram_id").eq("id", uid).execute()
-                    if u.data:
-                        send(u.data[0]["telegram_id"], "🎉 *تم تفعيل اشتراكك!*\n/scan للبدء.")
-            except Exception:
-                pass
-        else:
-            send(chat_id, f"⚠️ فشل #{req_id}")
+        _approve(chat_id, int(data.replace("approve_", "")))
     elif data.startswith("reject_"):
-        req_id = int(data.replace("reject_", ""))
-        try:
-            c = client()
-            c.table("payment_requests").update({"status": "rejected", "reviewed_by": chat_id}).eq("id", req_id).execute()
-            send(chat_id, f"✅ تم رفض الطلب #{req_id}.")
-        except Exception as e:
-            send(chat_id, f"❌ {e}")
+        _reject(chat_id, int(data.replace("reject_", "")))
 
 def listen():
     print("BOT START | ADMIN:", ADMIN_ID)
@@ -904,7 +888,10 @@ def listen():
                     print("command error:", e)
             cb = upd.get("callback_query", {})
             if cb:
-                handle_callback(cb)
+                try:
+                    handle_callback(cb)
+                except Exception as e:
+                    print("callback error:", e)
         time.sleep(0.5)
 
 if __name__ == "__main__":
