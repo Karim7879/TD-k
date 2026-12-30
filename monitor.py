@@ -3,12 +3,13 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
-from notifier import send, format_signal_open
+from notifier import send, format_signal_open, format_system_error
 from tracker import check_signals
-from db import create_signal, get_open_signals, get_meta, set_meta
+from db import create_signal, get_open_signals, get_recent_closed_signals, get_meta, set_meta
 from config import MAX_OPEN_SIGNALS, SYMBOLS
 
 TZ = timezone(timedelta(hours=1))
+MAX_DAILY_LOSSES = 3  # بعدها لا إشارات جديدة حتى الغد (UTC)
 
 def now_alg():
     return datetime.now(TZ)
@@ -19,7 +20,7 @@ def market_is_open(meta):
         return True
     try:
         lc = datetime.strptime(last_candle, "%Y-%m-%d %H:%M")
-        age_min = (now_alg().replace(tzinfo=None) - lc).total_seconds() / 60.0
+        age_min = (datetime.now(timezone.utc).replace(tzinfo=None) - lc).total_seconds() / 60.0
         return age_min < 180
     except Exception:
         return True
@@ -37,10 +38,16 @@ def should_send_news():
 def mark_news_sent():
     set_meta("last_news_sent", datetime.now(timezone.utc).isoformat())
 
-def track_signals(live, symbol):
+def daily_loss_limit_reached():
+    today = datetime.now(timezone.utc).date().isoformat()
+    losses = sum(1 for s in get_recent_closed_signals(limit=50)
+                 if s.get("state") == "sl_hit" and str(s.get("closed_at", "")).startswith(today))
+    return losses >= MAX_DAILY_LOSSES
+
+def track_signals(live, symbol, candles=None):
     """تتبع الإشارات المفتوحة. يرجع اسم الخطأ إن فشل، دون إيقاف التحليل."""
     try:
-        check_signals(live, symbol)
+        check_signals(live, symbol, candles)
         return None
     except Exception as e:
         traceback.print_exc()
@@ -60,7 +67,11 @@ def process_symbol(symbol, data, meta):
     print(f"[{now_alg()}] {symbol} decision={d} score={vs:.0f} total={res['total']}")
     if d != "wait":
         open_sigs = get_open_signals()
-        if len(open_sigs) >= MAX_OPEN_SIGNALS:
+        if daily_loss_limit_reached():
+            print(f"⛔ حد الخسائر اليومي — تخطي {symbol}")
+            res["decision"] = "wait"
+            res["reject"] = "بلغ حد الخسائر اليومي"
+        elif len(open_sigs) >= MAX_OPEN_SIGNALS:
             print(f"⚠️ {len(open_sigs)} إشارات مفتوحة — تخطي {symbol}")
             res["decision"] = "wait"
             res["reject"] = "الحد الأقصى للإشارات المفتوحة"
@@ -112,7 +123,7 @@ def run_once():
             data, meta = get_all_timeframes(sym)
             live = meta.get("live_price")
             print(f"[{now_alg()}] {sym} live={live} src={meta.get('source')}")
-            track_error = track_signals(live, sym)
+            track_error = track_signals(live, sym, data.get("15m"))
             if track_error:
                 pulse_lines.append(f"⚠️ {sym}: تتبع الإشارات متعطل ({track_error})")
             r = process_symbol(sym, data, meta)
@@ -127,6 +138,7 @@ def run_once():
         except Exception as e:
             traceback.print_exc()
             pulse_lines.append(f"❌ {sym}: خطأ ({type(e).__name__})")
+            send(format_system_error(f"المراقبة {sym}", type(e).__name__))
     pulse_lines.append("━━━━━━━━━━━━━━━━")
     pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
     send("\n".join(pulse_lines))
