@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
-from tracker import check_signals, flush_outbox
+from tracker import check_signals, flush_outbox, _queue
 from db import create_signal, get_meta, set_meta, client, save_json
 from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
@@ -197,7 +197,8 @@ def process_symbol(symbol, data, meta):
                         label=res.get("validation_label", ""),
                     )
                     if msg:
-                        send(msg)
+                        _queue(msg)
+                        flush_outbox()
                     set_meta("last_signal_time", datetime.now(timezone.utc).isoformat())
                     print(f"✅ إشارة #{sid} أُرسلت ({symbol}, score {vs:.0f})")
     return res
