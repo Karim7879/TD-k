@@ -1,4 +1,5 @@
 # news_engine.py — أخبار من مصادر رسمية + AI + تقويم اقتصادي
+import calendar
 import json
 import os
 import re
@@ -11,12 +12,15 @@ from config import AI_PROVIDER, OPENROUTER_API_KEY, OPENROUTER_MODEL, GROQ_API_K
 FEEDS = [
     ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
     ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
-    ("Reuters", "https://feeds.reuters.com/reuters/businessNews"),
-    ("Kitco Gold", "https://www.kitco.com/rss/gold.xml"),
-    ("World Gold Council", "https://www.gold.org/rss/news"),
+    ("Google News: Gold", "https://news.google.com/rss/search?q=gold+price+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("Google News: Fed", "https://news.google.com/rss/search?q=federal+reserve+OR+inflation+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("Google News: Forex", "https://news.google.com/rss/search?q=forex+dollar+OR+euro+OR+yen+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("Google News: Geopolitics", "https://news.google.com/rss/search?q=geopolitics+markets+when:1d&hl=en-US&gl=US&ceid=US:en"),
+    ("CNBC Economy", "https://www.cnbc.com/id/20910258/device/rss/rss.html"),
     ("ForexLive", "https://www.forexlive.com/feed/news"),
     ("FXStreet", "https://www.fxstreet.com/rss/news"),
     ("Investing Forex", "https://www.investing.com/rss/news_1.rss"),
+    ("Kitco Gold", "https://www.kitco.com/rss/gold.xml"),
 ]
 
 BULLISH_KW = [
@@ -29,33 +33,47 @@ BEARISH_KW = [
     "yields rise", "risk on", "strong dollar", "dxy rises", "gold selloff",
     "profit taking", "hawkish",
 ]
-CRITICAL_KW = ["fomc", "rate decision", "federal reserve", "ecb decision", "emergency", "crisis", "war"]
+CRITICAL_KW = ["fomc", "rate decision", "ecb decision", "emergency rate"]
 HIGH_KW = ["cpi", "inflation data", "nfp", "non-farm", "gdp", "unemployment", "powell", "lagarde"]
 
 _NEWS_CACHE = {"t": 0, "res": None}
 
-def _importance(title):
+def _has(title, words):
+    """مطابقة كلمة كاملة: war لا تطابق award."""
     t = title.lower()
-    if any(k in t for k in CRITICAL_KW):
+    return any(re.search(rf"\b{re.escape(w)}\b", t) for w in words)
+
+def _importance(title, age_h=0):
+    # الوسم يوقف الإشارات، لذلك يُمنح للخبر الحديث فقط (أقل من ساعتين)
+    if age_h > 2:
+        return ""
+    if _has(title, CRITICAL_KW):
         return "🔥 حرج"
-    if any(k in t for k in HIGH_KW):
+    if _has(title, HIGH_KW):
         return "⚠️ مهم"
     return ""
 
 def fetch_all_news(limit_per_feed=6):
-    all_news = []
-    seen = set()
+    per_feed, seen = [], set()
     for source, url in FEEDS:
+        items = []
         try:
-            feed = feedparser.parse(url)
-            for entry in feed.entries[:limit_per_feed]:
+            r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            for entry in feedparser.parse(r.content).entries:
                 title = entry.get("title", "").strip()
-                if title and title not in seen:
+                t = entry.get("published_parsed") or entry.get("updated_parsed")
+                age_h = (time.time() - calendar.timegm(t)) / 3600 if t else 12
+                if title and title not in seen and age_h <= 24:
                     seen.add(title)
-                    all_news.append({"source": source, "title": title})
-        except Exception:
-            continue
-    return all_news
+                    items.append({"source": source, "title": title, "age_h": age_h})
+        except Exception as e:
+            print(f"📰 {source}: فشل ({type(e).__name__})")
+        items = sorted(items, key=lambda x: x["age_h"])[:limit_per_feed]
+        print(f"📰 {source}: {len(items)} خبر")
+        per_feed.append(items)
+    # خبر من كل مصدر بالتناوب حتى يرى التحليل كل المصادر
+    return [f[i] for i in range(limit_per_feed) for f in per_feed if i < len(f)]
 
 def _fallback_vader(news_list):
     analyzer = SentimentIntensityAnalyzer()
@@ -64,7 +82,7 @@ def _fallback_vader(news_list):
     for item in news_list:
         t = item["title"].lower()
         v = analyzer.polarity_scores(item["title"])["compound"]
-        boost = sum(0.25 for kw in BULLISH_KW if kw in t) - sum(0.25 for kw in BEARISH_KW if kw in t)
+        boost = sum(0.25 for kw in BULLISH_KW if _has(t, [kw])) - sum(0.25 for kw in BEARISH_KW if _has(t, [kw]))
         score = max(-1.0, min(1.0, v + boost))
         results.append({**item, "score": score})
         total += score
@@ -86,7 +104,7 @@ def _extract_json(text):
 def _ai_analyze(news_list):
     if not OPENROUTER_API_KEY:
         return None
-    titles = "\n".join(f"- {n['title']}" for n in news_list[:15])
+    titles = "\n".join(f"- {n['title']}" for n in news_list[:30])
     prompt = (
         "أنت محلل ذهب وفوركس. حلل هذه العناوين وقيّم تأثيرها على XAUUSD "
         "من -1 (سلبي جداً) إلى +1 (إيجابي جداً). أعد JSON فقط:\n"
@@ -145,7 +163,7 @@ def get_news_summary():
         else:
             scored, avg, reason = _fallback_vader(news)
         for n in scored:
-            n["importance"] = _importance(n["title"])
+            n["importance"] = _importance(n["title"], n.get("age_h", 0))
         res = {
             "avg": avg,
             "bullish": sorted([n for n in scored if n["score"] > 0.1], key=lambda x: -x["score"])[:5],
