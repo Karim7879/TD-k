@@ -106,23 +106,24 @@ def analyze_smc(df, live_price=None):
     reasons = []
     # Order Blocks
     for ob in obs[-3:]:
-        if ob["type"] == "bullish" and ob["bottom"] <= price <= ob["top"] * 1.01:
+        tol = 0.1 * (ob["top"] - ob["bottom"])  # هامش من حجم المنطقة نفسها
+        if ob["type"] == "bullish" and ob["bottom"] <= price <= ob["top"] + tol:
             score += 30
-            reasons.append(f"🟢 السعر داخل Order Block صاعد [{ob['bottom']:.2f} - {ob['top']:.2f}]")
+            reasons.append(f"🟢 السعر داخل Order Block صاعد [{ob['bottom']:.6g} - {ob['top']:.6g}]")
             break
-        if ob["type"] == "bearish" and ob["bottom"] * 0.99 <= price <= ob["top"]:
+        if ob["type"] == "bearish" and ob["bottom"] - tol <= price <= ob["top"]:
             score -= 30
-            reasons.append(f"🔴 السعر داخل Order Block هابط [{ob['bottom']:.2f} - {ob['top']:.2f}]")
+            reasons.append(f"🔴 السعر داخل Order Block هابط [{ob['bottom']:.6g} - {ob['top']:.6g}]")
             break
     # FVG
     for fvg in fvgs[-3:]:
         if fvg["type"] == "bullish" and fvg["bottom"] <= price <= fvg["top"]:
             score += 25
-            reasons.append(f"🟢 السعر يملأ FVG صاعد [{fvg['bottom']:.2f} - {fvg['top']:.2f}]")
+            reasons.append(f"🟢 السعر يملأ FVG صاعد [{fvg['bottom']:.6g} - {fvg['top']:.6g}]")
             break
         if fvg["type"] == "bearish" and fvg["bottom"] <= price <= fvg["top"]:
             score -= 25
-            reasons.append(f"🔴 السعر يملأ FVG هابط [{fvg['bottom']:.2f} - {fvg['top']:.2f}]")
+            reasons.append(f"🔴 السعر يملأ FVG هابط [{fvg['bottom']:.6g} - {fvg['top']:.6g}]")
             break
     # BOS/CHoCH
     if bc["bos"] == "bullish":
@@ -136,9 +137,9 @@ def analyze_smc(df, live_price=None):
     # Liquidity Sweep
     if sweep:
         if sweep["type"] == "bullish":
-            score += 25; reasons.append(f"🟢 Liquidity Sweep صاعد (اقتناص سيولة عند {sweep['level']:.2f})")
+            score += 25; reasons.append(f"🟢 Liquidity Sweep صاعد (اقتناص سيولة عند {sweep['level']:.6g})")
         else:
-            score -= 25; reasons.append(f"🔴 Liquidity Sweep هابط (اقتناص سيولة عند {sweep['level']:.2f})")
+            score -= 25; reasons.append(f"🔴 Liquidity Sweep هابط (اقتناص سيولة عند {sweep['level']:.6g})")
     return {
         "score": max(-100, min(100, score)),
         "reasons": reasons,
