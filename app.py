@@ -9,8 +9,8 @@ from plotly.subplots import make_subplots
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from technical_engine import add_indicators
-from db import get_open_signals, get_recent_closed_signals, get_stats
-from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT
+from db import get_open_signals, get_recent_closed_signals, get_stats, client
+from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT, SYMBOLS
 
 st.set_page_config(page_title="TD-K Premium | Live", layout="wide", page_icon="🥇")
 
@@ -103,29 +103,40 @@ if df_chart is not None and len(df_chart) > 20:
 
 # ===== Active Signals =====
 st.subheader("🎯 الإشارات النشطة (المتتبعة)")
+
+@st.cache_data(ttl=30, show_spinner=False)
+def live_price(symbol):
+    return get_all_timeframes(symbol)[1].get("live_price")
+
+connected = client() is not None
+if not connected:
+    st.error("قاعدة البيانات غير متصلة: أضف SUPABASE_URL و SUPABASE_SERVICE_KEY في Secrets.")
 open_sigs = get_open_signals()
-if not open_sigs:
+if not connected:
+    pass
+elif not open_sigs:
     st.info("لا توجد إشارات نشطة حالياً.")
 else:
     for s in open_sigs:
         d = s["direction"]
+        side = 1 if d == "buy" else -1
+        sym = s.get("symbol", "XAUUSD")
+        dec = int(SYMBOLS.get(sym, {}).get("decimals", 2))
         entry = float(s["entry"]); sl = float(s["stop_loss"])
         tp1 = float(s["take_profit_1"]); tp2 = float(s["take_profit_2"])
-        lp = meta.get("live_price") or entry
-        pnl_pct = ((lp - entry) / entry * 100) if d == "buy" else ((entry - lp) / entry * 100)
-        header = f"{'🟢' if d == 'buy' else '🔴'} #{s['id']} — {d.upper()} | ثقة {float(s.get('confidence') or 0):.0f}% | {s['state']}"
+        lp = live_price(sym)  # سعر رمز الصفقة نفسها
+        pnl_pct = side * (lp - entry) / entry * 100 if lp else None
+        header = f"{'🟢' if d == 'buy' else '🔴'} #{s['id']} {sym} — {d.upper()} | تقييم {float(s.get('confidence') or 0):.0f} | {s['state']}"
         with st.expander(header, expanded=True):
             c1, c2, c3, c4, c5 = st.columns(5)
-            c1.metric("الدخول", f"{entry:.2f}")
-            c2.metric("الحالي", f"{lp:.2f}", delta=f"{pnl_pct:+.2f}%")
-            c3.metric("وقف", f"{sl:.2f}")
-            c4.metric("هدف 1", f"{tp1:.2f}")
-            c5.metric("هدف 2", f"{tp2:.2f}")
-            if d == "buy":
-                progress = min(1.0, max(0.0, (lp - entry) / max(0.01, tp2 - entry)))
-            else:
-                progress = min(1.0, max(0.0, (entry - lp) / max(0.01, entry - tp2)))
-            st.progress(progress)
+            c1.metric("الدخول", f"{entry:.{dec}f}")
+            c2.metric("الحالي", f"{lp:.{dec}f}" if lp else "غير متوفر",
+                      delta=f"{pnl_pct:+.2f}%" if lp else None)
+            c3.metric("وقف", f"{sl:.{dec}f}")
+            c4.metric("هدف 1", f"{tp1:.{dec}f}")
+            c5.metric("هدف 2", f"{tp2:.{dec}f}")
+            if lp and tp2 != entry:
+                st.progress(float(min(1.0, max(0.0, (lp - entry) / (tp2 - entry)))))
 
 # ===== Stats =====
 st.subheader("📊 الأداء والإحصائيات")
@@ -141,8 +152,8 @@ if closed:
     rows = []
     for s in closed:
         emoji = "🏆" if s["state"] == "tp2_hit" else "🛑" if s["state"] == "sl_hit" else "⏳"
-        rows.append({"ID": s["id"], "الاتجاه": s["direction"].upper(),
-                     "الدخول": float(s["entry"]), "النتيجة": emoji,
+        rows.append({"ID": s["id"], "الرمز": s.get("symbol", "XAUUSD"), "الاتجاه": s["direction"].upper(),
+                     "الدخول": f"{float(s['entry']):.{int(SYMBOLS.get(s.get('symbol'), {}).get('decimals', 2))}f}", "النتيجة": emoji,
                      "حركة%": f"{float(s.get('final_pnl_pct') or 0):+.2f}%",
                      "الثقة": f"{float(s.get('confidence') or 0):.0f}%",
                      "أُغلقت": str(s.get("closed_at", ""))[:16]})
