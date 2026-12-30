@@ -7,8 +7,9 @@ from datetime import datetime, timedelta, timezone
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
-from tracker import check_signals
-from db import create_signal, get_open_signals, get_recent_closed_signals, get_meta, set_meta, client, save_json
+from tracker import check_signals, flush_outbox
+from db import create_signal, get_meta, set_meta, client, save_json
+from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
 
 TZ = timezone(timedelta(hours=1))
@@ -91,26 +92,37 @@ def report_open_trades(symbol, live):
             if ok:
                 set_meta(f"report_{s['id']}", time.time())
 
-def track_open_only():
-    """بين دورات التحليل: تتبع رموز الصفقات المفتوحة فقط."""
-    for sym in {s.get("symbol", "XAUUSD") for s in get_open_signals()}:
-        data, meta = get_all_timeframes(sym)
-        error = track_signals(meta.get("live_price"), sym, data.get("15m"))
-        if error:
-            alert_error(f"تتبع {sym}", error)
-        report_open_trades(sym, meta.get("live_price"))
+def track_symbol(sym):
+    data, meta = get_all_timeframes(sym)
+    live = meta.get("live_price")
+    if not live:
+        raise RuntimeError("NoData")
+    error = track_signals(live, sym, data.get("15m"))
+    if error:
+        alert_error(f"تتبع {sym}", error)
+    report_open_trades(sym, live)
 
-def run_forever(minutes):
-    """تتبع كل دقيقة، وتحليل كامل وأخبار كل 5 دقائق."""
-    end, next_scan = time.time() + minutes * 60, 0
-    while time.time() < end:
-        started = time.time()
-        if started >= next_scan:
-            next_scan = started + 300
+def track_open_only():
+    """كل رمز معزول: فشله لا يوقف بقية الرموز."""
+    for sym in sorted({s.get("symbol", "XAUUSD") for s in get_open_signals()}):
+        safe(f"تتبع {sym}", track_symbol, sym)
+
+def run_forever(minutes, track_every=60, scan_every=300):
+    """مواعيد ثابتة على ساعة لا تتأثر بتغيير وقت النظام، دون انجراف."""
+    start = time.monotonic()
+    end = start + minutes * 60
+    next_tick = next_scan = start
+    while time.monotonic() < end:
+        if time.monotonic() >= next_scan:
             safe("التحليل", run_once)
+            while next_scan <= time.monotonic():
+                next_scan += scan_every
         else:
             safe("التتبع", track_open_only)
-        time.sleep(max(5, 60 - (time.time() - started)))
+        safe("الرسائل", flush_outbox)
+        while next_tick <= time.monotonic():
+            next_tick += track_every
+        time.sleep(max(0, min(next_tick, end) - time.monotonic()))
 
 def daily_loss_limit_reached():
     today = datetime.now(timezone.utc).date().isoformat()
