@@ -68,7 +68,8 @@ def fetch_all_news(limit_per_feed=6):
                 age_h = (time.time() - calendar.timegm(t)) / 3600 if t else 12
                 if title and title not in seen and age_h <= 24:
                     seen.add(title)
-                    items.append({"source": source, "title": title, "age_h": age_h})
+                    items.append({"source": source, "title": title, "age_h": age_h,
+                                  "link": entry.get("link", "")})
         except Exception as e:
             print(f"📰 {source}: فشل ({type(e).__name__})")
         items = sorted(items, key=lambda x: x["age_h"])[:limit_per_feed]
@@ -137,12 +138,24 @@ def _ai_analyze(news_list):
                 title, source = _publisher(n)
                 score = {"positive": 1, "negative": -1}.get(x.get("impact"), 0)
                 digest.append({"ar": x["ar"], "en": x["en"], "title": title, "source": source,
-                               "score": score, "age_h": n["age_h"], "origin": n["source"]})
+                               "score": score, "age_h": n["age_h"], "origin": n["source"],
+                               "link": n.get("link", "")})
             if digest:
                 return digest
         except Exception as e:
             print(f"AI error [{model}]:", type(e).__name__, e)
     return None
+
+def _clean(text):
+    """رموز تنسيق تيليغرام داخل العنوان تُفسد الرسالة كلها."""
+    return re.sub(r"[\[\]_*`]", " ", text) if text else text
+
+def _linked(name, url):
+    """اسم المصدر رابطاً أزرق يمكن الضغط عليه."""
+    name = _clean(name)
+    if not url.startswith("http"):
+        return name
+    return f"[{name}]({url.replace('(', '%28').replace(')', '%29')})"
 
 def _build_summary():
     news = fetch_all_news()
@@ -158,9 +171,12 @@ def _build_summary():
         for n in sorted(scored, key=lambda x: -abs(x["score"]))[:6]:
             title, source = _publisher(n)
             digest.append({"ar": None, "en": title, "title": title, "source": source,
-                           "score": n["score"], "age_h": n["age_h"], "origin": n["source"]})
+                           "score": n["score"], "age_h": n["age_h"], "origin": n["source"],
+                           "link": n.get("link", "")})
     for n in digest:
         n["importance"] = _importance(n["title"], n["age_h"], n["origin"])
+        n["source"] = _linked(n["source"], n["link"])
+        n["ar"], n["en"] = _clean(n["ar"]), _clean(n["en"])
     return {
         "avg": avg, "count": len(news), "reason": reason, "digest": digest,
         "bullish": [n for n in digest if n["score"] > 0.1],
