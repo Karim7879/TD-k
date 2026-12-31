@@ -37,15 +37,15 @@ def send(text, chat_id=None):
     except Exception as e:
         return False, str(e)
 
-def _engines_brief(engines):
+def _engines_brief(engines, direction):
     if not engines:
         return "إجماع محركات"
     names = {"trend": "الاتجاه", "momentum": "الزخم", "smc": "SMC",
              "ml": "ML", "news": "الأخبار", "macro": "الماكرو"}
-    agreed = [names.get(e["key"], e["key"]) for e in engines if e.get("stance") in ("buy", "sell")]
+    agreed = [names.get(e["key"], e["key"]) for e in engines if e.get("stance") == direction]
     if not agreed:
         return f"لا اتفاق كافٍ من {len(engines)} محركات"
-    return f"إجماع {len(agreed)}/{len(engines)}: {' + '.join(agreed[:4])}"
+    return f"يؤيد الإشارة {len(agreed)}/{len(engines)}: {' + '.join(agreed[:4])}"
 
 def format_signal_open(direction, symbol, entry, sl, tp1, tp2, engines, confidence,
                        session=None, regime=None, decimals=None, breakdown=None, label=None):
@@ -68,7 +68,7 @@ def format_signal_open(direction, symbol, entry, sl, tp1, tp2, engines, confiden
 🎯 الهدف الأول: {_fmt(symbol, tp1, decimals)}
 🎯 الهدف الثاني: {_fmt(symbol, tp2, decimals)}
 
-🤖 {_engines_brief(engines)}
+🤖 {_engines_brief(engines, direction)}
 📊 تقييم الجودة: {confidence:.0f}/100 {label or ''}{extra}
 """
     if breakdown:
