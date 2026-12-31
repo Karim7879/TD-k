@@ -4,7 +4,7 @@ import json
 import os
 import re
 import time
-import requests
+from ai import http as requests
 import feedparser
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 from config import AI_PROVIDER, OPENROUTER_API_KEY, OPENROUTER_MODEL, GROQ_API_KEY
@@ -184,7 +184,7 @@ def _build_summary():
     }
 
 def get_news_summary():
-    """تُحفظ النتيجة 4 ساعات في Supabase حتى لا تُستهلك حصة الذكاء الاصطناعي المجانية."""
+    """تُحفظ النتيجة ساعة في Supabase حتى لا تُستهلك حصة الذكاء الاصطناعي المجانية."""
     now = time.time()
     if _NEWS_CACHE["res"] and now - _NEWS_CACHE["t"] < 600:
         return _NEWS_CACHE["res"]
@@ -193,7 +193,7 @@ def get_news_summary():
         saved = load_json("news_cache")
     except Exception:
         saved = None
-    if saved and now - saved["t"] < 14400:
+    if saved and now - saved["t"] < 3600:
         res, t = saved["res"], saved["t"]
     else:
         res, t = _build_summary(), now
