@@ -8,6 +8,7 @@ from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
 from tracker import check_signals, flush_outbox, _queue
+from reassess import reassess
 from db import create_signal, get_meta, set_meta, client, save_json
 from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
@@ -147,6 +148,7 @@ def process_symbol(symbol, data, meta):
     if not res.get("ok"):
         print(f"{symbol} evaluate error: {res.get('error')}")
         return None
+    safe(f"إعادة تقييم {symbol}", reassess, symbol, res)  # قبل أن تغير حدود المخاطر القرار
     d = res["decision"]
     vs = res.get("validation_score", 0)
     dec = int(res.get("decimals", 2))
