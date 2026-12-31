@@ -17,10 +17,14 @@ def _load():
 
 def _message(title, s, res, detail):
     side = "BUY" if s["direction"] == "buy" else "SELL"
-    return (f"{title}\n━━━━━━━━━━━━━━━━\n"
+    dec = int(res.get("decimals", 2))
+    live = res.get("live_price")
+    now = f" | السعر الآن: {live:.{dec}f}" if live else ""
+    return (f"{title}\n🔁 متابعة صفقة مفتوحة — ليست إشارة جديدة\n━━━━━━━━━━━━━━━━\n"
             f"🆔 #{s['id']} {s.get('symbol', 'XAUUSD')} {side}\n"
+            f"الدخول: {float(s['entry']):.{dec}f}{now}\n"
             f"{detail}\n"
-            f"📊 التحليل الحالي: {res.get('total', 0):+.0f}/100\n\n"
+            f"📊 التحليل الحالي: {res.get('total', 0):+.0f}/100 (السالب بيع، الموجب شراء)\n\n"
             "تنبيه فقط: لم يتغير الوقف ولا الأهداف. القرار لك.")
 
 def reassess(symbol, res):
@@ -35,7 +39,8 @@ def reassess(symbol, res):
         if s.get("symbol", "XAUUSD") != symbol:
             continue
         side = 1 if s["direction"] == "buy" else -1
-        state = dict(states.get(str(s["id"]), {"weak": 0, "weak_sent": False, "opposite_sent": False}))
+        state = {"weak": 0, "weak_sent": False, "opposite_sent": False, "clean": 0,
+                 **states.get(str(s["id"]), {})}
 
         # 1) إشارة معتمدة عكس الصفقة
         opposite = res.get("decision") == ("sell" if side == 1 else "buy")
@@ -43,7 +48,8 @@ def reassess(symbol, res):
             _queue(_message("🔄 *إشارة معتمدة عكس صفقتك*", s, res,
                             f"التقييم المعاكس: {res.get('validation_score', 0):.0f}/100"))
             state["opposite_sent"] = queued = True
-        elif not opposite:
+        elif res.get("total", 0) * side >= 0:
+            # لا يعاد التنبيه إلا إذا عاد التحليل فعلاً إلى جهة الصفقة
             state["opposite_sent"] = False
 
         # 2) ضعف التأييد في تحليلين متتاليين
@@ -51,12 +57,16 @@ def reassess(symbol, res):
                    if e["key"] in ENGINES and e["score"] * side <= -AGAINST]
         if against:
             state["weak"] += 1
+            state["clean"] = 0
             if state["weak"] >= CONFIRMATIONS and not state["weak_sent"]:
                 _queue(_message("⚠️ *ضعف تأييد صفقتك*", s, res,
                                 "انقلب ضدها: " + "، ".join(against)))
                 state["weak_sent"] = queued = True
         else:
-            state["weak"], state["weak_sent"] = 0, False
+            state["weak"] = 0
+            state["clean"] += 1
+            if state["clean"] >= CONFIRMATIONS:
+                state["weak_sent"] = False
 
         states[str(s["id"])] = state
 
