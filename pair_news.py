@@ -10,6 +10,7 @@ ne.FEEDS += [("BoE", "https://www.bankofengland.co.uk/rss/news"),
 ne.OFFICIAL = ("Federal Reserve", "ECB", "BoE", "BoJ")
 
 PAIRS = {"EURUSD": ("EUR", "USD"), "GBPUSD": ("GBP", "USD"), "USDJPY": ("USD", "JPY")}
+CACHE_SECONDS = 14400  # 4 ساعات، حفاظاً على الحصة المجانية
 
 def pair_score(items, symbol):
     """قوة العملة الأولى ناقص قوة الثانية، بين -1 و 1."""
@@ -56,8 +57,8 @@ def _rate(news):
 def _rated_news():
     now = time.time()
     saved = load_json("pair_news_cache")
-    # النجاح يبقى ساعة، والفشل 10 دقائق فقط
-    if saved and now - saved["t"] < (3600 if saved["items"] is not None else 600):
+    # النجاح والفشل يبقيان 4 ساعات: المحاولات الفاشلة تُحسب من الحصة أيضاً
+    if saved and now - saved["t"] < CACHE_SECONDS:
         return saved["items"]
     items = _rate(ne.fetch_all_news()[:40])
     try:
