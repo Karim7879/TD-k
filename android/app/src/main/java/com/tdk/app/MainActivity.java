@@ -20,7 +20,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private static final String APP_URL = "https://njdxsoydwv7afngk.streamlit.app";
+    private static final String APP_URL = "https://3nmxxxnjdxsoydwv7afngk.streamlit.app";
     private static final String BOT_URL = "https://t.me/TDK_Trade";
 
     private WebView web;
