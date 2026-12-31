@@ -29,7 +29,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_PROVIDER: openrouter
+          PYTHONUNBUFFERED: "1"
           MONITOR_LOOP_MINUTES: "330"
           USDT_TRC20: ${{ secrets.USDT_TRC20 }}
           BTC_ADDRESS: ${{ secrets.BTC_ADDRESS }}
@@ -57,7 +59,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_PROVIDER: openrouter
+          PYTHONUNBUFFERED: "1"
           USDT_TRC20: ${{ secrets.USDT_TRC20 }}
           BTC_ADDRESS: ${{ secrets.BTC_ADDRESS }}
         run: python bot_listener.py
