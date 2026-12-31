@@ -1,6 +1,6 @@
 # pair_news.py — تحليل الأخبار لكل زوج حسب عملتيه
 import time
-import requests
+from ai import http as requests
 import news_engine as ne
 from config import OPENROUTER_API_KEY, OPENROUTER_MODEL
 from db import load_json, save_json
@@ -10,7 +10,7 @@ ne.FEEDS += [("BoE", "https://www.bankofengland.co.uk/rss/news"),
 ne.OFFICIAL = ("Federal Reserve", "ECB", "BoE", "BoJ")
 
 PAIRS = {"EURUSD": ("EUR", "USD"), "GBPUSD": ("GBP", "USD"), "USDJPY": ("USD", "JPY")}
-CACHE_SECONDS = 14400  # 4 ساعات، حفاظاً على الحصة المجانية
+CACHE_SECONDS = 3600  # ساعة واحدة
 
 def pair_score(items, symbol):
     """قوة العملة الأولى ناقص قوة الثانية، بين -1 و 1."""
@@ -57,7 +57,7 @@ def _rate(news):
 def _rated_news():
     now = time.time()
     saved = load_json("pair_news_cache")
-    # النجاح والفشل يبقيان 4 ساعات: المحاولات الفاشلة تُحسب من الحصة أيضاً
+    # النجاح والفشل يبقيان المدة نفسها: المحاولات الفاشلة تُحسب من الحصة أيضاً
     if saved and now - saved["t"] < CACHE_SECONDS:
         return saved["items"]
     items = _rate(ne.fetch_all_news()[:40])
