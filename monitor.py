@@ -10,6 +10,7 @@ from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
 from tracker import check_signals, flush_outbox, _queue
 from reassess import reassess
+import data_quality
 from db import create_signal, get_meta, set_meta, client, save_json
 from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
@@ -158,6 +159,11 @@ def process_symbol(symbol, data, meta):
     if not market_is_open(meta):
         print(f"⏸️ {symbol}: السوق مغلق")
         return {"closed": True}
+    data, issues = data_quality.check(data, meta)
+    if issues:
+        reason = "جودة البيانات: " + "، ".join(issues)
+        print(f"⚠️ {symbol}: {reason}")
+        return {"decision": "wait", "reject": reason}
     res = evaluate(data, meta, symbol=symbol)
     if not res.get("ok"):
         print(f"{symbol} evaluate error: {res.get('error')}")
