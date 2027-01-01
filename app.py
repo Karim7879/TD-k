@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from data_engine import get_all_timeframes
-from consensus_engine import evaluate
+from gate import evaluate
 from technical_engine import add_indicators
 from db import get_recent_closed_signals, get_stats, client
 from store import get_open_signals
