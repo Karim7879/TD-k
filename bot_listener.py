@@ -1,10 +1,11 @@
-# bot_listener.py — النسخة النهائية الكاملة
+# bot_listener.py — أوامر البوت والدفع ولوحة الإدارة
 import json
 import time
 import requests
 from datetime import datetime, timedelta, timezone
-from config import (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ADMIN_ID,
-                    USDT_TRC20, BTC_ADDRESS)
+import admin_panel
+import roles
+from config import TELEGRAM_BOT_TOKEN, USDT_TRC20, BTC_ADDRESS, OWNER_PIN
 
 try:
     from config import SYMBOLS
@@ -14,7 +15,10 @@ except ImportError:
 TZ_ALG = timezone(timedelta(hours=1))
 MAX_RUN_SECONDS = 5 * 3600 + 1500
 PENDING_TTL_MIN = 30
-ADMIN_COMMANDS = ("stats", "signals", "users", "pending", "approve", "reject", "broadcast")
+# متاحة للمالك والمشرفين
+STAFF_COMMANDS = ("subscribers", "stats", "signals", "users", "pending", "approve", "reject")
+# للمالك وحده
+OWNER_COMMANDS = ("broadcast", "grant", "revoke", "addadmin", "removeadmin", "admins", "setowner")
 
 PAYMENT_METHODS = {
     "trc20": {"label": "USDT (TRC20)", "emoji": "💵", "address": lambda: USDT_TRC20},
@@ -52,22 +56,55 @@ def setup_commands():
         {"command": "help",      "description": "❓ المساعدة"},
     ]
     _api("setMyCommands", {"commands": user_commands})
-    admin_commands = user_commands + [
-        {"command": "signals",   "description": "🎯 الإشارات (أدمن)"},
-        {"command": "stats",     "description": "📊 الإحصائيات (أدمن)"},
-        {"command": "users",     "description": "👥 المستخدمون (أدمن)"},
-        {"command": "pending",   "description": "⏳ دفعات معلقة (أدمن)"},
-        {"command": "approve",   "description": "✅ اعتماد دفعة (أدمن)"},
-        {"command": "reject",    "description": "❌ رفض دفعة (أدمن)"},
-        {"command": "broadcast", "description": "📢 إذاعة (أدمن)"},
-    ]
-    if str(ADMIN_ID).lstrip("-").isdigit():
-        _api("setMyCommands", {"commands": admin_commands,
-                               "scope": {"type": "chat", "chat_id": int(ADMIN_ID)}})
     _api("setChatMenuButton", {"menu_button": {"type": "commands"}})
+    setup_staff_menus()
 
-def send(chat_id, text, remove_keyboard=False, inline=None):
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+def setup_staff_menus():
+    """قائمة خاصة للمالك والمشرفين: زر الاشتراك يعرض المشتركين."""
+    base = [
+        ("subscribe", "👥 المشتركون والمدة المتبقية"), ("pending", "⏳ دفعات معلقة"),
+        ("users", "🧾 المستخدمون"), ("scan", "🔍 تحليل السوق"), ("markets", "📊 حالة الرموز"),
+        ("signals", "🎯 الإشارات"), ("stats", "📊 الإحصائيات"), ("news", "📰 الأخبار"),
+        ("price", "💵 السعر الحالي"), ("status", "⚙️ حالة الحساب"), ("help", "❓ المساعدة"),
+    ]
+    extra = [
+        ("login", "🔓 فتح لوحة الإدارة"), ("logout", "🔒 قفل اللوحة"), ("grant", "🎁 منح أيام"),
+        ("revoke", "⛔ سحب اشتراك"), ("admins", "🛡 المشرفون"), ("broadcast", "📢 إذاعة"),
+    ]
+    menus = [(uid, base) for uid in roles.staff()]
+    try:
+        menus.append((roles.owner_id(), base + extra))
+    except Exception as e:
+        print("owner menu:", e)
+    for uid, items in menus:
+        if str(uid).isdigit():
+            _api("setMyCommands", {
+                "commands": [{"command": c, "description": d} for c, d in items],
+                "scope": {"type": "chat", "chat_id": int(uid)}})
+
+def reset_menu(uid):
+    if str(uid).isdigit():
+        _api("deleteMyCommands", {"scope": {"type": "chat", "chat_id": int(uid)}})
+
+def delete_message(chat_id, message_id):
+    """حذف الرسالة التي تحتوي كلمة سر من المحادثة."""
+    if message_id:
+        _api("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
+def notify_staff(text, inline=None):
+    targets = set(roles.staff())
+    try:
+        targets.add(roles.owner_id())
+    except Exception as e:
+        print("notify_staff:", e)
+    for uid in targets:
+        if uid:
+            send(uid, text, inline=inline)
+
+def send(chat_id, text, remove_keyboard=False, inline=None, md=True):
+    payload = {"chat_id": chat_id, "text": text}
+    if md:
+        payload["parse_mode"] = "Markdown"
     if remove_keyboard:
         payload["reply_markup"] = {"remove_keyboard": True}
     elif inline:
@@ -316,7 +353,7 @@ def _process_tx(chat_id, username, tx_hash, pending):
             verify_hint = f"🔍 تحقق: https://tronscan.org/#/transaction/{tx_hash}"
         else:
             verify_hint = f"🔍 تحقق: https://mempool.space/tx/{tx_hash}"
-        send(ADMIN_ID,
+        notify_staff(
              f"🔔 *طلب دفع جديد* #{req_id}\n"
              f"━━━━━━━━━━━━━━━━\n"
              f"👤 *المستخدم:* `{chat_id}` (@{username or '-'})\n"
@@ -396,7 +433,7 @@ def cmd_paid_direct(chat_id, raw, username=""):
             verify_hint = f"🔍 تحقق: https://tronscan.org/#/transaction/{tx_ref}"
         else:
             verify_hint = f"🔍 تحقق: https://mempool.space/tx/{tx_ref}"
-        send(ADMIN_ID,
+        notify_staff(
              f"🔔 *طلب دفع جديد* #{req_id}\n"
              f"━━━━━━━━━━━━━━━━\n"
              f"👤 المستخدم: `{chat_id}` (@{username or '-'})\n"
@@ -603,15 +640,61 @@ def cmd_markets(chat_id):
     send(chat_id, "\n".join(lines))
 
 # ================== المعالج الرئيسي ==================
-def handle_command(text, chat_id, username=""):
-    from db import (get_or_create_user, has_active_access, is_owner,
+def handle_security(cmd, words, raw, chat_id, message_id):
+    """أوامر القفل والاسترجاع. تعيد True إذا عالجت الأمر."""
+    if cmd not in ("login", "logout", "recover"):
+        return False
+    secret = raw.split(maxsplit=1)[1].strip() if len(words) > 1 else ""
+    if secret:
+        delete_message(chat_id, message_id)
+    if cmd == "recover":
+        state, old_id = roles.recover(chat_id, secret)
+        if state == "ok":
+            reset_menu(old_id)
+            setup_staff_menus()
+            if old_id and old_id != str(chat_id):
+                send(old_id, "⚠️ تم نقل ملكية البوت من هذا الحساب.", md=False)
+            send(chat_id, "👑 أنت الآن مالك المنظومة.\nغيّر RECOVERY_CODE و OWNER_PIN و ADMIN_ID في GitHub.", md=False)
+        else:
+            send(chat_id, "❌ تعذر التنفيذ." if state == "wrong" else "⛔ محاولات كثيرة، عد بعد ساعة.")
+        return True
+    if not roles.is_owner(chat_id):
+        send(chat_id, "❌ هذا الأمر متاح للمالك فقط.")
+    elif cmd == "logout":
+        roles.logout(chat_id)
+        send(chat_id, "🔒 تم قفل لوحة الإدارة.")
+    elif not OWNER_PIN:
+        send(chat_id, "⚠️ أضف OWNER_PIN في GitHub Secrets لتفعيل القفل.", md=False)
+    else:
+        state = roles.login(chat_id, secret)
+        send(chat_id, {"ok": f"🔓 تم فتح اللوحة لمدة {roles.SESSION_HOURS} ساعة.",
+                       "wrong": "❌ كلمة السر خاطئة.\nالصيغة: /login كلمة_السر",
+                       "blocked": "⛔ محاولات كثيرة، عد بعد ساعة."}[state], md=False)
+    return True
+
+def staff_gate(chat_id, owner_only=False):
+    """يتحقق من الصلاحية والقفل، ويرسل سبب الرفض."""
+    owner = roles.is_owner(chat_id)
+    if not owner and (owner_only or not roles.is_staff(chat_id)):
+        send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
+        return False
+    if owner and not roles.is_unlocked(chat_id):
+        send(chat_id, "🔒 اللوحة مقفلة. أرسل: /login كلمة_السر", md=False)
+        return False
+    return True
+
+def handle_command(text, chat_id, username="", message_id=None, chat_type="private"):
+    from db import (get_or_create_user, has_active_access,
                     subscription_status, get_open_signals, get_stats)
     get_or_create_user(chat_id, username)
     raw = text.strip()
     norm = raw.lower().lstrip("/")
     words = norm.split()
     cmd = words[0].split("@")[0] if words else ""  # الأمر دون ما بعده
-    admin = is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)
+    private = chat_type == "private"
+    if private and handle_security(cmd, words, raw, chat_id, message_id):
+        return
+    admin = private and (roles.is_owner(chat_id) or roles.is_staff(chat_id))
 
     # ==== رسائل غير أوامر (TX أو دعم) ====
     if not raw.startswith("/"):
@@ -622,7 +705,7 @@ def handle_command(text, chat_id, username=""):
         if _is_awaiting_support(chat_id):
             _clear_awaiting_support(chat_id)
             send(chat_id, "✅ *شكراً لك*\nتم إرسال رسالتك للإدارة وسيتم الرد عليك قريباً.")
-            send(ADMIN_ID, f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{raw}")
+            notify_staff(f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{raw}")
             return
         send(chat_id, "❓ أمر غير معروف. اضغط *القائمة*.")
         return
@@ -636,6 +719,8 @@ def handle_command(text, chat_id, username=""):
         t = st.get("type")
         if t == "owner":
             status = "👑 *مالك المنظومة*"
+        elif t == "staff":
+            status = "🛡 *مشرف*"
         elif t == "trial":
             status = f"🎁 تجربة مجانية — متبقٍ {st.get('days_left', 0)} يوم"
         elif t == "paid":
@@ -655,7 +740,7 @@ def handle_command(text, chat_id, username=""):
             f"/markets — حالة كل الرموز\n"
             f"/news — الأخبار\n"
             f"/price eurusd — سعر رمز محدد\n"
-            f"/subscribe — الاشتراك\n"
+            f"/subscribe — {'المشتركون' if admin else 'الاشتراك'}\n"
             f"/support — الدعم\n"
             f"/status — حالة الحساب"
         )
@@ -671,17 +756,26 @@ def handle_command(text, chat_id, username=""):
     if cmd == "status":
         st = subscription_status(chat_id)
         t = st.get("type", "unknown")
+        until = f"\nينتهي: {st['ends_at'].astimezone(TZ_ALG):%Y-%m-%d}" if st.get("ends_at") else ""
         if t == "owner":
             send(chat_id, "✅ *حسابك:* مالك المنظومة — صلاحيات كاملة دائمة")
+        elif t == "staff":
+            send(chat_id, "🛡 *حسابك:* مشرف")
         elif t == "trial":
-            send(chat_id, f"🎁 *تجربة مجانية*\nمتبقٍ *{st.get('days_left', 0)}* يوم\n/Subscribe للاشتراك")
+            send(chat_id, f"🎁 *تجربة مجانية*\nمتبقٍ *{st['days_left']}* يوم{until}\n/subscribe للاشتراك")
         elif t == "paid":
-            send(chat_id, f"💎 *اشتراك نشط*\nمتبقٍ *{st.get('days_left', 0)}* يوم")
+            send(chat_id, f"💎 *اشتراك نشط*\nمتبقٍ *{st['days_left']}* يوم{until}")
         elif t == "expired":
-            send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/Subscribe للتجديد")
-        else:
+            send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/subscribe للتجديد")
+        elif t == "new":
             send(chat_id, "🆕 أرسل /start للتسجيل")
+        else:
+            send(chat_id, "⚠️ تعذر قراءة حالة الحساب، حاول بعد قليل.")
         return
+
+    # المالك والمشرف: زر الاشتراك يعرض المشتركين بدل الباقات
+    if cmd == "subscribe" and admin:
+        cmd = "subscribers"
 
     if cmd == "subscribe":
         cmd_subscribe(chat_id)
@@ -697,7 +791,7 @@ def handle_command(text, chat_id, username=""):
         if len(parts) >= 2 and parts[1].strip():
             message = parts[1].strip()
             send(chat_id, "✅ *شكراً لك*\nتم إرسال رسالتك للإدارة وسيتم الرد عليك قريباً.")
-            send(ADMIN_ID, f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{message}")
+            notify_staff(f"📞 *رسالة دعم جديدة*\n━━━━━━━━━━━━━━━━\n👤 من: `{chat_id}` (@{username or '-'})\n\n{message}")
         else:
             _set_awaiting_support(chat_id)
             send(chat_id,
@@ -707,14 +801,27 @@ def handle_command(text, chat_id, username=""):
                  "❌ للإلغاء: /cancel")
         return
 
-    # ==== أوامر الإدارة: تُمنع عن غير الأدمن ====
-    if cmd in ADMIN_COMMANDS and not admin:
-        send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
-        return
+    # ==== أوامر الإدارة ====
+    if cmd in STAFF_COMMANDS or cmd in OWNER_COMMANDS:
+        if not private:
+            send(chat_id, "❌ أوامر الإدارة تعمل في المحادثة الخاصة فقط.")
+            return
+        if not staff_gate(chat_id, owner_only=cmd in OWNER_COMMANDS):
+            return
+        args = raw.split()  # تحفظ حالة أحرف @username
+        if admin_panel.handle(cmd, args, chat_id, send):
+            if cmd in ("addadmin", "removeadmin", "setowner"):
+                for uid in args[1:2]:
+                    if not roles.is_staff(uid) and not roles.is_owner(uid):
+                        reset_menu(uid)
+                if cmd == "setowner" and not roles.is_owner(chat_id):
+                    reset_menu(chat_id)
+                setup_staff_menus()
+            return
 
     # ==== فحص الصلاحية للأوامر التحليلية ====
     if not admin and not has_active_access(chat_id):
-        send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/Subscribe للتجديد")
+        send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/subscribe للتجديد")
         return
 
     if cmd == "price":
@@ -854,8 +961,10 @@ def handle_callback(cb):
         return
 
     # === أوامر الأدمن (approve/reject) ===
-    from db import is_owner
-    if not (is_owner(chat_id) or str(chat_id) == str(ADMIN_ID)):
+    if not data.startswith(("approve_", "reject_")):
+        return
+    # المرسل الحقيقي للضغطة يجب أن يكون صاحب المحادثة نفسها
+    if cb.get("from", {}).get("id") != chat_id or not staff_gate(chat_id):
         return
     if data.startswith("approve_"):
         _approve(chat_id, int(data.replace("approve_", "")))
@@ -863,7 +972,7 @@ def handle_callback(cb):
         _reject(chat_id, int(data.replace("reject_", "")))
 
 def listen():
-    print("BOT START | ADMIN:", ADMIN_ID)
+    print("BOT START | PIN:", "on" if OWNER_PIN else "off")
     print("Active methods:", _active_methods())
     print("Symbols:", list(SYMBOLS.keys()))
     delete_webhook()
@@ -894,7 +1003,8 @@ def listen():
             username = msg.get("from", {}).get("username", "")
             if text and chat_id:
                 try:
-                    handle_command(text, chat_id, username)
+                    handle_command(text, chat_id, username, msg.get("message_id"),
+                                   msg.get("chat", {}).get("type", "private"))
                 except Exception as e:
                     print("command error:", e)
             cb = upd.get("callback_query", {})
@@ -904,6 +1014,9 @@ def listen():
                 except Exception as e:
                     print("callback error:", e)
         time.sleep(0.5)
+    # تأكيد آخر التحديثات حتى لا تُنفذ مرتين بعد إعادة التشغيل
+    if last_id:
+        _api("getUpdates", {"offset": last_id + 1, "timeout": 0})
 
 if __name__ == "__main__":
     listen()
