@@ -1,7 +1,7 @@
 import pandas as pd
 import streamlit as st
 from data_engine import get_all_timeframes
-from consensus_engine import evaluate
+from gate import evaluate
 from intelligence import fetch_news, analyze_news, central_bank_stance, fetch_calendar, blackout
 from regime import multi_timeframe
 from reasoning import fuse, explain
