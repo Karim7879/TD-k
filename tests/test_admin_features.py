@@ -85,6 +85,7 @@ def test_approved_subscription_replaces_trial_and_status_reports_paid(monkeypatc
     monkeypatch.setattr(db, "client", lambda: FakeClient(store))
     monkeypatch.setattr(db, "is_owner", lambda _: False)
     monkeypatch.setattr(roles, "is_staff", lambda _: False)
+    monkeypatch.setattr(roles, "is_backup_owner", lambda _: False)
 
     ends = db.add_subscription(7, 30, plan_id=2)
     status = db.subscription_status(42)
@@ -110,6 +111,7 @@ def test_payment_approval_creates_paid_access_immediately(monkeypatch):
     monkeypatch.setattr(db, "client", lambda: FakeClient(store))
     monkeypatch.setattr(db, "is_owner", lambda _: False)
     monkeypatch.setattr(roles, "is_staff", lambda _: False)
+    monkeypatch.setattr(roles, "is_backup_owner", lambda _: False)
 
     assert db.approve_payment(1, 99)
     status = db.subscription_status(42)
@@ -192,6 +194,7 @@ def test_users_panel_includes_subscription_state_and_clickable_user(monkeypatch)
     }
     monkeypatch.setattr(db, "client", lambda: FakeClient(store))
     monkeypatch.setattr(admin_panel.roles, "owner_id", lambda: "")
+    monkeypatch.setattr(admin_panel.roles, "backup_owner_id", lambda: "")
     monkeypatch.setattr(admin_panel.roles, "staff", lambda: [])
     sent = []
 
@@ -222,6 +225,33 @@ def test_staff_assignment_callback_refreshes_commands(monkeypatch):
 
     assert refresh == [("42", True), "menus"]
     assert any("مشرف" in message for _, message in sent)
+
+
+def test_backup_owner_status_is_distinct_from_staff(monkeypatch):
+    monkeypatch.setattr(db, "client", lambda: FakeClient({"users": [
+        {"id": 7, "telegram_id": "42", "trial_ends_at": None}
+    ]}))
+    monkeypatch.setattr(db, "is_owner", lambda _: False)
+    monkeypatch.setattr(roles, "is_backup_owner", lambda _: True)
+    monkeypatch.setattr(roles, "is_staff", lambda _: True)
+
+    assert db.subscription_status(42)["type"] == "backup"
+
+
+def test_user_details_labels_backup_owner_before_staff(monkeypatch):
+    monkeypatch.setattr(db, "get_user_with_access", lambda _: {
+        "telegram_id": "42", "username": "backup", "access_type": "paid",
+        "started": datetime.now(timezone.utc), "ends_at": datetime.now(timezone.utc) + timedelta(days=5),
+        "plan": "شهري",
+    })
+    monkeypatch.setattr(roles, "owner_id", lambda: "10")
+    monkeypatch.setattr(roles, "staff", lambda: ["42"])
+    monkeypatch.setattr(roles, "backup_owner_id", lambda: "42")
+    sent = []
+
+    admin_panel.user_details(10, "42", lambda *args, **kwargs: sent.append((args, kwargs)))
+
+    assert "مالك احتياطي (استرداد فقط)" in sent[0][0][1]
 
 
 def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):

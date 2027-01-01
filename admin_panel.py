@@ -74,9 +74,12 @@ def user_list(chat_id, send, page=0):
     buttons = []
     owner_id = roles.owner_id()
     staff_ids = set(roles.staff())
+    backup_id = roles.backup_owner_id()
     for user in page_rows:
         state = {"paid": "💎 مشترك", "trial": "🎁 تجربة", "expired": "⏳ منتهٍ"}[user["access_type"]]
-        role = " 👑" if str(user["telegram_id"]) == owner_id else (" 🛡" if str(user["telegram_id"]) in staff_ids else "")
+        role = (" 👑" if str(user["telegram_id"]) == owner_id else
+                " 🛟" if str(user["telegram_id"]) == backup_id else
+                " 🛡" if str(user["telegram_id"]) in staff_ids else "")
         label = f"{state}{role} | {user.get('username') or user['telegram_id']}"
         buttons.append([{"text": label[:60], "callback_data": f"u_{user['telegram_id']}"}])
     nav = []
@@ -102,8 +105,8 @@ def user_details(chat_id, telegram_id, send):
     staff_ids = set(roles.staff())
     backup_id = roles.backup_owner_id()
     role = ("المالك" if str(telegram_id) == owner_id else
-            "مشرف" if str(telegram_id) in staff_ids else
-            "مالك احتياطي" if str(telegram_id) == backup_id else "مستخدم")
+            "مالك احتياطي (استرداد فقط)" if str(telegram_id) == backup_id else
+            "مشرف" if str(telegram_id) in staff_ids else "مستخدم")
     remaining = db.days_left(user["ends_at"]) if user.get("ends_at") else 0
     text = (
         f"👤 المستخدم: {user.get('username') or 'بدون اسم'}\n"

@@ -78,9 +78,11 @@ def subscription_status(telegram_id):
     if not c:
         return {"type": "unknown"}
     try:
-        from roles import is_staff
+        from roles import is_backup_owner, is_staff
         if is_owner(telegram_id):
             return {"type": "owner"}
+        if is_backup_owner(telegram_id):
+            return {"type": "backup"}
         if is_staff(telegram_id):
             return {"type": "staff"}
         res = c.table("users").select("*").eq("telegram_id", str(telegram_id)).execute()

@@ -726,6 +726,8 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
         t = st.get("type")
         if t == "owner":
             status = "👑 *مالك المنظومة*"
+        elif t == "backup":
+            status = "🛟 *مالك احتياطي* — صلاحية الاسترداد فقط"
         elif t == "staff":
             status = "🛡 *مشرف*"
         elif t == "trial":
@@ -766,6 +768,8 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
         until = f"\nينتهي: {st['ends_at'].astimezone(TZ_ALG):%Y-%m-%d}" if st.get("ends_at") else ""
         if t == "owner":
             send(chat_id, "✅ *حسابك:* مالك المنظومة — صلاحيات كاملة دائمة")
+        elif t == "backup":
+            send(chat_id, "🛟 *حسابك:* مالك احتياطي — استخدم /recover مع رمز الاسترداد فقط عند فقدان وصول المالك الرئيسي.")
         elif t == "staff":
             send(chat_id, "🛡 *حسابك:* مشرف")
         elif t == "trial":
