@@ -146,3 +146,31 @@ def test_owner_admin_gate_requires_pin_configuration(monkeypatch):
 
     assert not bot_listener.staff_gate(42)
     assert "OWNER_PIN" in sent[0][1]
+
+
+def test_arabic_admin_button_runs_subscribers_action(monkeypatch):
+    seen = []
+    monkeypatch.setattr(bot_listener, "handle_command",
+                        lambda text, chat_id, username="", **kwargs: seen.append(text))
+
+    assert bot_listener._handle_admin_text("👥 المشتركون", 42, "", None)
+
+    assert seen == ["/subscribers"]
+
+
+def test_arabic_owner_transfer_button_asks_for_confirmation(monkeypatch):
+    seen = []
+    sent = []
+    bot_listener._admin_action_pending.clear()
+    monkeypatch.setattr(bot_listener, "handle_command",
+                        lambda text, chat_id, username="", **kwargs: seen.append(text))
+    monkeypatch.setattr(bot_listener, "send",
+                        lambda chat_id, text, **kwargs: sent.append(text))
+
+    assert bot_listener._handle_admin_text("👑 نقل الملكية", 42, "", None)
+    assert bot_listener._handle_admin_text("987654", 42, "", None)
+    assert bot_listener._handle_admin_text("تأكيد", 42, "", None)
+
+    assert seen == ["/setowner 987654", "/setowner 987654 confirm"]
+    assert not bot_listener._admin_action_pending
+    assert any("اكتب «تأكيد»" in text for text in sent)

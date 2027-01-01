@@ -25,6 +25,26 @@ PAYMENT_METHODS = {
     "btc":   {"label": "Bitcoin (BTC)", "emoji": "₿",  "address": lambda: BTC_ADDRESS},
 }
 
+_admin_action_pending = {}
+_ADMIN_BUTTONS = {
+    "👥 المشتركون": "subscribers",
+    "⏳ الدفعات المعلقة": "pending",
+    "🧾 المستخدمون": "users",
+    "🎯 الإشارات": "signals",
+    "📊 الإحصائيات": "stats",
+    "🔓 فتح لوحة المالك": "login",
+    "🔒 قفل لوحة المالك": "logout",
+    "🎁 منح اشتراك": "grant",
+    "⛔ سحب اشتراك": "revoke",
+    "🛡 المشرفون": "admins",
+    "➕ تعيين مشرف": "addadmin",
+    "➖ إزالة مشرف": "removeadmin",
+    "🛟 تعيين مالك احتياطي": "setbackup",
+    "👑 نقل الملكية": "setowner",
+    "📢 إذاعة": "broadcast",
+}
+
+
 def now_alg():
     return datetime.now(TZ_ALG)
 
@@ -102,7 +122,7 @@ def notify_staff(text, inline=None):
         if uid:
             send(uid, text, inline=inline)
 
-def send(chat_id, text, remove_keyboard=False, inline=None, md=True):
+def send(chat_id, text, remove_keyboard=False, inline=None, keyboard=None, md=True):
     payload = {"chat_id": chat_id, "text": text}
     if md:
         payload["parse_mode"] = "Markdown"
@@ -110,6 +130,10 @@ def send(chat_id, text, remove_keyboard=False, inline=None, md=True):
         payload["reply_markup"] = {"remove_keyboard": True}
     elif inline:
         payload["reply_markup"] = {"inline_keyboard": inline}
+    elif keyboard:
+        payload["reply_markup"] = {
+            "keyboard": keyboard, "resize_keyboard": True, "is_persistent": True
+        }
     r = _api("sendMessage", payload)
     if not r.get("ok"):
         payload.pop("parse_mode", None)
@@ -687,6 +711,86 @@ def staff_gate(chat_id, owner_only=False):
         return False
     return True
 
+def _admin_keyboard(owner):
+    rows = [
+        ["👥 المشتركون", "⏳ الدفعات المعلقة"],
+        ["🧾 المستخدمون", "🎯 الإشارات", "📊 الإحصائيات"],
+    ]
+    if owner:
+        rows.extend([
+            ["🔓 فتح لوحة المالك", "🔒 قفل لوحة المالك"],
+            ["🎁 منح اشتراك", "⛔ سحب اشتراك"],
+            ["🛡 المشرفون", "➕ تعيين مشرف", "➖ إزالة مشرف"],
+            ["🛟 تعيين مالك احتياطي", "👑 نقل الملكية"],
+            ["📢 إذاعة"],
+        ])
+    return rows
+
+
+def _handle_admin_text(raw, chat_id, username, message_id):
+    pending = _admin_action_pending.get(str(chat_id))
+    if pending:
+        action = pending["action"]
+        if raw.strip().lower() in ("/cancel", "إلغاء"):
+            _admin_action_pending.pop(str(chat_id), None)
+            send(chat_id, "✅ أُلغيت العملية.", md=False)
+            return True
+        if action == "login":
+            _admin_action_pending.pop(str(chat_id), None)
+            delete_message(chat_id, message_id)
+            if not roles.is_owner(chat_id):
+                send(chat_id, "❌ هذا الأمر متاح للمالك فقط.", md=False)
+                return True
+            state = roles.login(chat_id, raw.strip())
+            send(chat_id, {
+                "ok": f"🔓 تم فتح اللوحة لمدة {roles.SESSION_HOURS} ساعة.",
+                "wrong": "❌ رمز PIN غير صحيح.",
+                "blocked": "⛔ محاولات كثيرة، حاول بعد ساعة.",
+            }[state], md=False)
+            return True
+        if action == "setowner" and pending.get("step") == "confirm":
+            _admin_action_pending.pop(str(chat_id), None)
+            if raw.strip() not in ("تأكيد", "نعم"):
+                send(chat_id, "⚠️ أُلغيت عملية نقل الملكية.", md=False)
+                return True
+            handle_command(f"/setowner {pending['target']} confirm", chat_id,
+                           username, chat_type="private")
+            return True
+        _admin_action_pending.pop(str(chat_id), None)
+        handle_command(f"/{action} {raw.strip()}", chat_id, username,
+                       chat_type="private")
+        if action == "setowner":
+            _admin_action_pending[str(chat_id)] = {
+                "action": "setowner", "step": "confirm", "target": raw.strip()
+            }
+            send(chat_id, "⚠️ لنقل الملكية، اكتب «تأكيد». للإلغاء اكتب «إلغاء».", md=False)
+        return True
+
+    action = _ADMIN_BUTTONS.get(raw.strip())
+    if not action:
+        return False
+    if action in ("login", "grant", "revoke", "addadmin", "removeadmin",
+                  "setbackup", "setowner", "broadcast"):
+        if action == "login" and not OWNER_PIN:
+            send(chat_id, "⚠️ أضف OWNER_PIN إلى أسرار GitHub أولاً.", md=False)
+            return True
+        _admin_action_pending[str(chat_id)] = {"action": action}
+        prompts = {
+            "login": "🔐 أرسل رمز PIN الآن. ستُحذف رسالته بعد استلامها.",
+            "grant": "أرسل رقم المستخدم أو @الاسم وعدد الأيام، مثال: 123456789 30",
+            "revoke": "أرسل رقم المستخدم أو @الاسم.",
+            "addadmin": "أرسل رقم المستخدم أو @الاسم.",
+            "removeadmin": "أرسل رقم المستخدم أو @الاسم.",
+            "setbackup": "أرسل رقم المستخدم أو @الاسم للمالك الاحتياطي.",
+            "setowner": "أرسل رقم المستخدم أو @الاسم لنقل الملكية إليه.",
+            "broadcast": "أرسل نص الرسالة التي تريد إذاعتها.",
+        }
+        send(chat_id, prompts[action], md=False)
+        return True
+    handle_command(f"/{action}", chat_id, username, chat_type="private")
+    return True
+
+
 def handle_command(text, chat_id, username="", message_id=None, chat_type="private"):
     from db import (get_or_create_user, has_active_access,
                     subscription_status, get_open_signals, get_stats)
@@ -702,6 +806,8 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
 
     # ==== رسائل غير أوامر (TX أو دعم) ====
     if not raw.startswith("/"):
+        if admin and _handle_admin_text(raw, chat_id, username, message_id):
+            return
         pending = _get_pending(chat_id)
         if pending:
             _process_tx(chat_id, username, raw, pending)
@@ -748,10 +854,14 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
             f"/support — الدعم\n"
             f"/status — حالة الحساب"
         )
-        send(chat_id, welcome, remove_keyboard=True)
+        send(chat_id, welcome,
+             keyboard=_admin_keyboard(roles.is_owner(chat_id) if admin else False)
+             if admin else None,
+             remove_keyboard=not admin)
         return
 
     if cmd == "cancel":
+        _admin_action_pending.pop(str(chat_id), None)
         _clear_pending(chat_id)
         _clear_awaiting_support(chat_id)
         send(chat_id, "✅ تم إلغاء العملية.")
