@@ -1,5 +1,6 @@
 # notifier.py — إشعارات مع التفصيل الكامل (100 نقطة)
 import requests
+import json
 from datetime import datetime, timezone, timedelta
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
@@ -14,6 +15,20 @@ except ImportError:
     SIGNAL_EXPIRY_HOURS = 48
 
 TZ = timezone(timedelta(hours=1))
+USER_COMMANDS = [
+    {"command": "start", "description": "🚀 بدء"},
+    {"command": "scan", "description": "🔍 تحليل السوق"},
+    {"command": "markets", "description": "📊 حالة الرموز"},
+    {"command": "news", "description": "📰 أخبار الفوركس"},
+    {"command": "price", "description": "💵 السعر الحالي"},
+    {"command": "status", "description": "⚙️ حالة الحساب"},
+    {"command": "subscribe", "description": "💎 الاشتراك والدفع"},
+    {"command": "support", "description": "📞 الدعم الفني"},
+    {"command": "help", "description": "❓ المساعدة"},
+]
+EXPIRED_COMMANDS = [
+    {"command": "subscribe", "description": "💎 تجديد الاشتراك والدفع"},
+]
 
 def _now():
     return datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
@@ -68,6 +83,71 @@ def send(text, chat_id=None):
     if delivered:
         return True, f"delivered {delivered}/{len(targets)}"
     return False, "; ".join(failures) or "delivery failed"
+
+
+def _set_chat_commands(chat_id, commands):
+    if not TELEGRAM_BOT_TOKEN:
+        return False
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyCommands",
+            json={
+                "commands": commands,
+                "scope": {"type": "chat", "chat_id": int(chat_id)},
+            },
+            timeout=15,
+        )
+        result = response.json()
+        if response.status_code != 200 or not result.get("ok"):
+            print(f"Telegram setMyCommands failed for {chat_id}: {result}")
+            return False
+        return True
+    except Exception as e:
+        print(f"Telegram setMyCommands error for {chat_id}: {e}")
+        return False
+
+
+def sync_chat_commands(chat_id, access_type):
+    """Set per-chat commands for regular users; staff menus are managed by bot_listener."""
+    if access_type not in ("paid", "trial", "expired"):
+        return False
+    commands = EXPIRED_COMMANDS if access_type == "expired" else USER_COMMANDS
+    return _set_chat_commands(chat_id, commands)
+
+
+def sync_user_command_menus():
+    """Refresh command menus when users enter or leave their trial/paid access."""
+    import db
+    from roles import backup_owner_id, owner_id, staff
+
+    users = db.list_users_with_access(limit=1000)
+    states = {}
+    ordinary = {}
+    owner = owner_id()
+    backup = backup_owner_id()
+    staff_ids = set(staff())
+    for user in users:
+        uid = str(user["telegram_id"])
+        if uid in (owner, backup) or uid in staff_ids:
+            continue
+        state = user["access_type"]
+        if state in ("paid", "trial", "expired"):
+            ordinary[uid] = state
+            states[uid] = state
+
+    previous_raw = db.get_meta("user_command_states")
+    try:
+        previous = json.loads(previous_raw) if previous_raw else {}
+    except (TypeError, ValueError):
+        previous = {}
+    changed = False
+    for uid, state in ordinary.items():
+        if previous.get(uid) != state and sync_chat_commands(uid, state):
+            previous[uid] = state
+            changed = True
+    if changed:
+        db.set_meta("user_command_states", json.dumps(previous, sort_keys=True))
+    return changed
 
 def _engines_brief(engines, direction):
     if not engines:

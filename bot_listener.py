@@ -724,6 +724,9 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
     if cmd in ("start", "help", "مساعدة"):
         st = subscription_status(chat_id)
         t = st.get("type")
+        if not admin and t in ("paid", "trial", "expired"):
+            from notifier import sync_chat_commands
+            sync_chat_commands(chat_id, t)
         if t == "owner":
             status = "👑 *مالك المنظومة*"
         elif t == "backup":
@@ -738,6 +741,17 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
             status = "⏳ انتهى اشتراكك — /subscribe"
         else:
             status = "🆕 جديد"
+        if t == "expired" and not admin:
+            welcome = (
+                f"🥇 *TD-K Premium*\n"
+                f"━━━━━━━━━━━━━━━━\n"
+                f"📊 {status}\n"
+                f"━━━━━━━━━━━━━━━━\n"
+                "💎 لتجديد الوصول وإتمام الدفع، اضغط الأمر أدناه:\n"
+                "/subscribe"
+            )
+            send(chat_id, welcome, remove_keyboard=True)
+            return
         welcome = (
             f"🥇 *TD-K Premium*\n"
             f"━━━━━━━━━━━━━━━━\n"

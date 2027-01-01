@@ -292,6 +292,44 @@ def test_explicit_notification_target_does_not_broadcast(monkeypatch):
     assert sent_to == ["555"]
 
 
+def test_expired_user_command_menu_contains_payment_only(monkeypatch):
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"ok": True}
+
+    requests = []
+    monkeypatch.setattr(notifier, "TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(notifier.requests, "post",
+                        lambda url, json, timeout: requests.append(json) or Response())
+
+    assert notifier.sync_chat_commands("42", "expired")
+    assert requests[0]["commands"] == notifier.EXPIRED_COMMANDS
+    assert requests[0]["scope"] == {"type": "chat", "chat_id": 42}
+
+
+def test_start_for_expired_user_only_advertises_payment(monkeypatch):
+    sent = []
+    menu_updates = []
+    monkeypatch.setattr(db, "get_or_create_user", lambda *args: {})
+    monkeypatch.setattr(db, "subscription_status", lambda _: {"type": "expired"})
+    monkeypatch.setattr(bot_listener.roles, "is_owner", lambda _: False)
+    monkeypatch.setattr(bot_listener.roles, "is_staff", lambda _: False)
+    monkeypatch.setattr(notifier, "sync_chat_commands",
+                        lambda uid, state: menu_updates.append((uid, state)))
+    monkeypatch.setattr(bot_listener, "send",
+                        lambda chat_id, text, **kwargs: sent.append(text))
+
+    bot_listener.handle_command("/start", 42, chat_type="private")
+
+    assert menu_updates == [(42, "expired")]
+    assert "/subscribe" in sent[0]
+    assert "/scan" not in sent[0]
+    assert "/markets" not in sent[0]
+
+
 def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):
     sent = []
     monkeypatch.setattr(db, "get_or_create_user", lambda *args: {})

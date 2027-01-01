@@ -10,6 +10,7 @@ from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
 from tracker import check_signals, flush_outbox, _queue
 from reassess import reassess
+from notifier import sync_user_command_menus
 import data_quality
 from db import create_signal, get_meta, set_meta, client, save_json
 from store import get_open_signals, get_recent_closed_signals
@@ -244,6 +245,7 @@ def save_snapshot(symbol, meta, res=None, error=None):
 def run_once():
     if not client():
         raise SystemExit("❌ Supabase غير مضبوطة: تحقق من SUPABASE_URL و SUPABASE_SERVICE_KEY")
+    safe("تحديث أوامر المستخدمين حسب الاشتراك", sync_user_command_menus)
     errors = {}
     pulse_lines = [f"📡 *نبض المراقبة — {now_alg().strftime('%H:%M')}*", "━━━━━━━━━━━━━━━━"]
     for sym in list(SYMBOLS):
