@@ -513,7 +513,7 @@ def cmd_price(chat_id, symbol="XAUUSD"):
 def run_scan(chat_id, symbol="XAUUSD"):
     dec = SYMBOLS.get(symbol, {"decimals": 2})["decimals"]
     send(chat_id, f"⏳ تحليل حي لـ {symbol}... (20–60 ثانية)")
-    from consensus_engine import evaluate
+    from gate import evaluate
     try:
         data, meta = _get_data(symbol)
         res = evaluate(data, meta, symbol=symbol)
@@ -579,7 +579,7 @@ def cmd_scan_all(chat_id):
 
 def cmd_markets(chat_id):
     send(chat_id, "⏳ جلب حالة كل الرموز...")
-    from consensus_engine import evaluate
+    from gate import evaluate
     lines = ["📊 *حالة الرموز*", "━━━━━━━━━━━━━━━━"]
     for sym in list(SYMBOLS.keys()):
         try:
