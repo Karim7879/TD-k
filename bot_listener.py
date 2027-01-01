@@ -941,6 +941,76 @@ def handle_callback(cb):
     if not chat_id:
         return
 
+    if data.startswith(("u_", "up_", "ua_", "uaconfirm_")):
+        if cb.get("from", {}).get("id") != chat_id or not staff_gate(chat_id):
+            return
+        if data.startswith("up_"):
+            try:
+                admin_panel.user_list(chat_id, send, page=int(data[3:]))
+            except ValueError:
+                send(chat_id, "⚠️ تعذر فتح صفحة المستخدمين.", md=False)
+            return
+        if data.startswith("u_"):
+            admin_panel.user_details(chat_id, data[2:], send)
+            return
+
+        parts = data.split("_")
+        if data.startswith("uaconfirm_"):
+            target = parts[-1]
+            action = "ownertransfer"
+        else:
+            action, target = parts[1], parts[-1]
+        if not target.isdigit():
+            send(chat_id, "⚠️ رقم المستخدم غير صالح.", md=False)
+            return
+        if not staff_gate(chat_id, owner_only=True):
+            return
+        user = admin_panel.db.find_user(target)
+        if not user:
+            send(chat_id, "⚠️ المستخدم غير موجود.", md=False)
+            return
+        target = str(user["telegram_id"])
+        if roles.is_owner(target):
+            send(chat_id, "⚠️ هذا المستخدم هو المالك الحالي.", md=False)
+            return
+        if action in ("g30", "g90"):
+            days = int(action[1:])
+            ends = admin_panel.db.add_subscription(user["id"], days)
+            send(chat_id, f"✅ مُنح المستخدم {days} يومًا حتى {admin_panel._date(ends)}.", md=False)
+            send(target, f"🎁 مُنح حسابك اشتراكًا لمدة {days} يومًا، حتى {admin_panel._date(ends)}.", md=False)
+        elif action == "revoke":
+            admin_panel.db.revoke_access(user["id"])
+            send(chat_id, "⛔ سُحب الاشتراك.", md=False)
+            send(target, "⛔ انتهى اشتراكك بعد سحبه من الإدارة.", md=False)
+        elif action == "staffon":
+            roles.set_staff(target, True)
+            setup_staff_menus()
+            send(chat_id, "✅ تم تعيين المستخدم مشرفًا. أرسل له /start لتحديث قائمة أوامره.", md=False)
+            send(target, "🛡 عُيّنت مشرفًا. أرسل /start لعرض أوامر الإدارة المتاحة لك.", md=False)
+        elif action == "staffoff":
+            roles.set_staff(target, False)
+            reset_menu(target)
+            send(chat_id, "✅ أزيلت صلاحية الإشراف.", md=False)
+            send(target, "ℹ️ أُزيلت صلاحية الإشراف عن حسابك.", md=False)
+        elif action == "backup":
+            roles.set_backup_owner(target)
+            send(chat_id, "✅ تم تعيينه مالكًا احتياطيًا.", md=False)
+            send(target, "🛟 عُيّنت مالكًا احتياطيًا. استخدم /recover فقط مع رمز الاسترداد عند فقدان وصول المالك.", md=False)
+        elif action == "ownerconfirm":
+            confirm = [[{"text": "✅ تأكيد نقل الملكية", "callback_data": f"uaconfirm_{target}"}],
+                       [{"text": "❌ إلغاء", "callback_data": f"u_{target}"}]]
+            send(chat_id, f"⚠️ نقل الملكية إلى {target} سيلغي صلاحية المالك الحالي. هل تؤكد؟",
+                 inline=confirm, md=False)
+        elif action == "ownertransfer":
+            old_owner = roles.transfer(target)
+            setup_staff_menus()
+            reset_menu(old_owner)
+            send(chat_id, f"✅ نُقلت الملكية إلى {target}. أرسل للحساب الجديد /login ثم PIN.", md=False)
+            send(target, "👑 أصبحت المالك الرئيسي. أرسل /start ثم /login مع PIN المالك.", md=False)
+        else:
+            send(chat_id, "⚠️ الإجراء غير معروف.", md=False)
+        return
+
     # === تدفق الدفع التفاعلي (متاح للجميع) ===
     if data == "sub_back":
         cmd_subscribe(chat_id)

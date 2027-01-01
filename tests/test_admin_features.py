@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import db
 import roles
 import bot_listener
+import admin_panel
 
 
 class Result:
@@ -36,10 +37,25 @@ class Query:
         self.filters.append((key, value))
         return self
 
+    def in_(self, key, values):
+        self.filters.append((key, values))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, _limit):
+        return self
+
     def execute(self):
         rows = self.store[self.table_name]
         matches = [row for row in rows
-                   if all(str(row.get(key)) == str(value) for key, value in self.filters)]
+                   if all(
+                       str(row.get(key)) in {str(v) for v in value}
+                       if isinstance(value, (list, tuple, set))
+                       else str(row.get(key)) == str(value)
+                       for key, value in self.filters
+                   )]
         if self.action == "insert":
             row = dict(self.values, id=len(rows) + 1)
             rows.append(row)
@@ -163,6 +179,49 @@ def test_telegram_admin_command_menu_has_arabic_descriptions(monkeypatch):
     ]
     assert any(command["command"] == "setowner" for command in owner_commands)
     assert any("نقل الملكية" in command["description"] for command in owner_commands)
+
+def test_users_panel_includes_subscription_state_and_clickable_user(monkeypatch):
+    now = datetime.now(timezone.utc)
+    store = {
+        "users": [{"id": 7, "telegram_id": "42", "username": "alice",
+                   "created_at": now.isoformat(), "trial_ends_at": None}],
+        "subscriptions": [{"id": 1, "user_id": 7, "plan_id": 2, "status": "active",
+                           "created_at": now.isoformat(),
+                           "ends_at": (now + timedelta(days=30)).isoformat()}],
+        "plans": [{"id": 2, "name": "شهري"}],
+    }
+    monkeypatch.setattr(db, "client", lambda: FakeClient(store))
+    monkeypatch.setattr(admin_panel.roles, "owner_id", lambda: "")
+    monkeypatch.setattr(admin_panel.roles, "staff", lambda: [])
+    sent = []
+
+    admin_panel.user_list(10, lambda *args, **kwargs: sent.append((args, kwargs)))
+
+    assert sent[0][1]["inline"][0][0]["callback_data"] == "u_42"
+    assert db.list_users_with_access()[0]["access_type"] == "paid"
+
+
+def test_staff_assignment_callback_refreshes_commands(monkeypatch):
+    sent = []
+    refresh = []
+    monkeypatch.setattr(bot_listener, "answer_callback", lambda *_: None)
+    monkeypatch.setattr(bot_listener, "staff_gate", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(admin_panel.db, "find_user",
+                        lambda target: {"id": 7, "telegram_id": str(target)})
+    monkeypatch.setattr(bot_listener.roles, "is_owner", lambda _: False)
+    monkeypatch.setattr(bot_listener.roles, "set_staff",
+                        lambda target, enabled: refresh.append((target, enabled)))
+    monkeypatch.setattr(bot_listener, "setup_staff_menus", lambda: refresh.append("menus"))
+    monkeypatch.setattr(bot_listener, "send",
+                        lambda *args, **kwargs: sent.append(args))
+
+    bot_listener.handle_callback({
+        "id": "callback", "data": "ua_staffon_42",
+        "from": {"id": 10}, "message": {"chat": {"id": 10}},
+    })
+
+    assert refresh == [("42", True), "menus"]
+    assert any("مشرف" in message for _, message in sent)
 
 
 def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):

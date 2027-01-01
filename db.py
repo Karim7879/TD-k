@@ -157,6 +157,54 @@ def list_subscribers():
         row["ends_at"] = max(row["ends_at"], end)
     return sorted(rows.values(), key=lambda r: r["ends_at"])
 
+def _decorate_users(c, users):
+    if not users:
+        return []
+    ids = [u["id"] for u in users]
+    subs = (c.table("subscriptions").select("*").in_("user_id", ids)
+            .eq("status", "active").execute().data or [])
+    plans = {p["id"]: p["name"] for p in c.table("plans").select("*").execute().data or []}
+    by_user = {}
+    for sub in subs:
+        end = _parse_iso(sub.get("ends_at"))
+        if not end:
+            continue
+        current = by_user.get(sub["user_id"])
+        if not current or end > current["ends_at"]:
+            by_user[sub["user_id"]] = {
+                "started": _parse_iso(sub.get("created_at")),
+                "ends_at": end,
+                "plan": plans.get(sub.get("plan_id"), "منحة من الإدارة"),
+            }
+    now = _now()
+    for user in users:
+        paid = by_user.get(user["id"])
+        trial = _parse_iso(user.get("trial_ends_at"))
+        if paid and paid["ends_at"] > now:
+            user.update({"access_type": "paid", **paid})
+        elif trial and trial > now:
+            user.update({"access_type": "trial", "started": user.get("created_at"),
+                         "ends_at": trial, "plan": "تجربة مجانية"})
+        else:
+            user.update({"access_type": "expired", "started": None,
+                         "ends_at": None, "plan": None})
+    return users
+
+def list_users_with_access(limit=50):
+    """قائمة المستخدمين مع حالة التجربة والاشتراك النشط وأدوار الإدارة."""
+    c = client()
+    if not c:
+        raise RuntimeError("قاعدة البيانات غير متصلة")
+    users = c.table("users").select("*").order("created_at", desc=True).limit(limit).execute().data or []
+    return _decorate_users(c, users)
+
+def get_user_with_access(telegram_id):
+    c = client()
+    if not c:
+        raise RuntimeError("قاعدة البيانات غير متصلة")
+    users = c.table("users").select("*").eq("telegram_id", str(telegram_id)).limit(1).execute().data or []
+    return _decorate_users(c, users)[0] if users else None
+
 # ---------- SIGNALS ----------
 def create_signal(symbol, direction, entry, sl, tp1, tp2, engines, engine_summary,
                   confidence, smc_data=None, market_regime=None, session=None):
