@@ -148,37 +148,32 @@ def test_owner_admin_gate_requires_pin_configuration(monkeypatch):
     assert "OWNER_PIN" in sent[0][1]
 
 
-def test_arabic_admin_button_runs_subscribers_action(monkeypatch):
-    seen = []
-    monkeypatch.setattr(bot_listener, "handle_command",
-                        lambda text, chat_id, username="", **kwargs: seen.append(text))
+def test_telegram_admin_command_menu_has_arabic_descriptions(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot_listener.roles, "staff", lambda: ["88"])
+    monkeypatch.setattr(bot_listener.roles, "owner_id", lambda: "42")
+    monkeypatch.setattr(bot_listener, "_api", lambda method, payload: calls.append(payload))
 
-    assert bot_listener._handle_admin_text("👥 المشتركون", 42, "", None)
+    bot_listener.setup_staff_menus()
 
-    assert seen == ["/subscribers"]
-
-
-def test_admin_keyboard_keeps_home_button_in_first_row():
-    rows = bot_listener._admin_keyboard(owner=True)
-
-    assert rows[0][0] == "🏠 البداية"
-    assert bot_listener._ADMIN_BUTTONS[rows[0][0]] == "start"
-    assert all(len(row) <= 2 for row in rows)
+    owner_commands = calls[-1]["commands"]
+    assert calls[-1]["scope"]["chat_id"] == 42
+    assert ("start", "🏠 البداية") in [
+        (command["command"], command["description"]) for command in owner_commands
+    ]
+    assert any(command["command"] == "setowner" for command in owner_commands)
+    assert any("نقل الملكية" in command["description"] for command in owner_commands)
 
 
-def test_arabic_owner_transfer_button_asks_for_confirmation(monkeypatch):
-    seen = []
+def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):
     sent = []
-    bot_listener._admin_action_pending.clear()
-    monkeypatch.setattr(bot_listener, "handle_command",
-                        lambda text, chat_id, username="", **kwargs: seen.append(text))
+    monkeypatch.setattr(db, "get_or_create_user", lambda *args: {})
+    monkeypatch.setattr(db, "subscription_status", lambda _: {"type": "new"})
     monkeypatch.setattr(bot_listener, "send",
-                        lambda chat_id, text, **kwargs: sent.append(text))
+                        lambda chat_id, text, **kwargs: sent.append(kwargs))
+    monkeypatch.setattr(bot_listener.roles, "is_owner", lambda _: False)
+    monkeypatch.setattr(bot_listener.roles, "is_staff", lambda _: False)
 
-    assert bot_listener._handle_admin_text("👑 نقل الملكية", 42, "", None)
-    assert bot_listener._handle_admin_text("987654", 42, "", None)
-    assert bot_listener._handle_admin_text("تأكيد", 42, "", None)
+    bot_listener.handle_command("/start", 42, chat_type="private")
 
-    assert seen == ["/setowner 987654", "/setowner 987654 confirm"]
-    assert not bot_listener._admin_action_pending
-    assert any("اكتب «تأكيد»" in text for text in sent)
+    assert sent[0]["remove_keyboard"] is True
