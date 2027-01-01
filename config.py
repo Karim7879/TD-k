@@ -24,6 +24,10 @@ TELEGRAM_BOT_TOKEN = _get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = _get("TELEGRAM_CHAT_ID", "")
 ADMIN_ID = _get("ADMIN_ID", TELEGRAM_CHAT_ID)
 
+# ================== حماية المالك (من GitHub Secrets فقط) ==================
+OWNER_PIN = _get("OWNER_PIN", "")          # كلمة سر لوحة الإدارة
+RECOVERY_CODE = _get("RECOVERY_CODE", "")  # رمز استرجاع الملكية (16 حرفاً على الأقل)
+
 # ================== AI ==================
 AI_PROVIDER = _get("AI_PROVIDER", "openrouter").lower()
 OPENROUTER_API_KEY = _get("OPENROUTER_API_KEY", "")
