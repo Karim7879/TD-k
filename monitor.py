@@ -4,6 +4,7 @@ import os
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from data_engine import get_all_timeframes
 from consensus_engine import evaluate
 from notifier import send, format_signal_open, format_system_error
@@ -14,21 +15,34 @@ from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
 
 TZ = timezone(timedelta(hours=1))
+NY = ZoneInfo("America/New_York")
+HOLIDAYS = {(1, 1), (12, 25)}  # رأس السنة وعيد الميلاد
 MAX_DAILY_LOSSES = 3  # بعدها لا إشارات جديدة حتى الغد (UTC)
 
 def now_alg():
     return datetime.now(TZ)
 
-def market_is_open(meta):
-    last_candle = meta.get("last_candle_1h", "")
-    if not last_candle or last_candle == "-":
-        return True
+def market_hours_open(now=None):
+    """مواعيد الفوركس والذهب بتوقيت نيويورك (يراعي التوقيت الصيفي تلقائياً)."""
+    ny = (now or datetime.now(timezone.utc)).astimezone(NY)
+    # يوم التداول يبدأ 17:00 نيويورك من اليوم السابق
+    trade_day = (ny + timedelta(hours=7)).date()
+    if trade_day.weekday() >= 5:  # من إغلاق الجمعة حتى فتح الأحد
+        return False
+    if (trade_day.month, trade_day.day) in HOLIDAYS:
+        return False
+    return ny.hour != 17  # ساعة التسوية اليومية
+
+def market_is_open(meta, now=None):
+    now = now or datetime.now(timezone.utc)
+    if not market_hours_open(now):
+        return False
+    # حماية إضافية: لا إشارة على بيانات قديمة أو مفقودة
     try:
-        lc = datetime.strptime(last_candle, "%Y-%m-%d %H:%M")
-        age_min = (datetime.now(timezone.utc).replace(tzinfo=None) - lc).total_seconds() / 60.0
-        return age_min < 180
-    except Exception:
-        return True
+        lc = datetime.strptime(meta.get("last_candle_1h", ""), "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return False
+    return (now - lc.replace(tzinfo=timezone.utc)).total_seconds() < 180 * 60
 
 def alert_new_news():
     """يرسل الأخبار التي لم تُرسل من قبل فقط."""
@@ -108,7 +122,7 @@ def track_open_only():
     for sym in sorted({s.get("symbol", "XAUUSD") for s in get_open_signals()}):
         safe(f"تتبع {sym}", track_symbol, sym)
 
-def run_forever(minutes, track_every=60, scan_every=300):
+def run_forever(minutes, track_every=60, scan_every=60):
     """مواعيد ثابتة على ساعة لا تتأثر بتغيير وقت النظام، دون انجراف."""
     start = time.monotonic()
     end = start + minutes * 60
