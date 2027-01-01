@@ -1,5 +1,6 @@
-# db.py — طبقة Supabase (محدّث: trial_ends_at صريح عند الإنشاء)
+# db.py — طبقة Supabase (المستخدمون، الاشتراكات، الإشارات، المدفوعات)
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from config import SUPABASE_URL, SUPABASE_SERVICE_KEY, TRIAL_DAYS
 
@@ -59,61 +60,97 @@ def get_or_create_user(telegram_id, username=""):
         return None
 
 def is_owner(telegram_id):
-    c = client()
-    if not c:
-        return False
-    try:
-        res = c.table("users").select("is_owner").eq("telegram_id", str(telegram_id)).execute()
-        return bool(res.data and res.data[0].get("is_owner"))
-    except Exception:
-        return False
+    from roles import is_owner as check
+    return check(telegram_id)
 
-def has_active_access(telegram_id):
-    c = client()
-    if not c:
-        return False
-    try:
-        res = c.table("users").select("*").eq("telegram_id", str(telegram_id)).execute()
-        if not res.data:
-            return False
-        u = res.data[0]
-        if u.get("is_owner"):
-            return True
-        te = _parse_iso(u.get("trial_ends_at"))
-        if te and te > _now():
-            return True
-        subs = c.table("subscriptions").select("*").eq("user_id", u["id"]).eq("status", "active").execute()
-        for s in (subs.data or []):
-            ee = _parse_iso(s.get("ends_at"))
-            if ee and ee > _now():
-                return True
-        return False
-    except Exception as e:
-        print("has_active_access:", e)
-        return False
+def days_left(end):
+    return max(0, math.ceil((end - _now()).total_seconds() / 86400))
+
+def _paid_until(c, user_id):
+    """أبعد تاريخ انتهاء بين الاشتراكات السارية، أو None."""
+    subs = c.table("subscriptions").select("ends_at").eq("user_id", user_id).eq("status", "active").execute()
+    ends = [_parse_iso(s.get("ends_at")) for s in (subs.data or [])]
+    ends = [e for e in ends if e and e > _now()]
+    return max(ends) if ends else None
 
 def subscription_status(telegram_id):
     c = client()
     if not c:
         return {"type": "unknown"}
     try:
+        from roles import is_staff
+        if is_owner(telegram_id):
+            return {"type": "owner"}
+        if is_staff(telegram_id):
+            return {"type": "staff"}
         res = c.table("users").select("*").eq("telegram_id", str(telegram_id)).execute()
         if not res.data:
             return {"type": "new"}
         u = res.data[0]
-        if u.get("is_owner"):
-            return {"type": "owner"}
-        te = _parse_iso(u.get("trial_ends_at"))
-        if te and te > _now():
-            return {"type": "trial", "days_left": (te - _now()).days}
-        subs = c.table("subscriptions").select("*").eq("user_id", u["id"]).eq("status", "active").execute()
-        for s in (subs.data or []):
-            ee = _parse_iso(s.get("ends_at"))
-            if ee and ee > _now():
-                return {"type": "paid", "days_left": (ee - _now()).days}
+        # الاشتراك المدفوع له الأولوية على التجربة المجانية
+        paid = _paid_until(c, u["id"])
+        if paid:
+            return {"type": "paid", "days_left": days_left(paid), "ends_at": paid}
+        trial = _parse_iso(u.get("trial_ends_at"))
+        if trial and trial > _now():
+            return {"type": "trial", "days_left": days_left(trial), "ends_at": trial}
         return {"type": "expired"}
-    except Exception:
+    except Exception as e:
+        print("subscription_status:", e)
         return {"type": "error"}
+
+def has_active_access(telegram_id):
+    return subscription_status(telegram_id)["type"] in ("owner", "staff", "paid", "trial")
+
+# ---------- SUBSCRIPTIONS ----------
+def find_user(ref):
+    """بحث برقم تيليغرام أو @username."""
+    c = client()
+    ref = str(ref).strip()
+    column = "telegram_id" if ref.isdigit() else "username"
+    res = c.table("users").select("*").eq(column, ref.lstrip("@")).execute()
+    return res.data[0] if res.data else None
+
+def add_subscription(user_id, days, plan_id=None):
+    """يضيف المدة بعد ما تبقى من التجربة أو الاشتراك الحالي حتى لا تضيع أيام."""
+    c = client()
+    res = c.table("users").select("trial_ends_at").eq("id", user_id).execute()
+    trial = _parse_iso(res.data[0].get("trial_ends_at")) if res.data else None
+    base = max([d for d in (_now(), trial, _paid_until(c, user_id)) if d])
+    ends = base + timedelta(days=days)
+    c.table("subscriptions").insert({
+        "user_id": user_id, "plan_id": plan_id,
+        "ends_at": ends.isoformat(), "status": "active",
+    }).execute()
+    return ends
+
+def revoke_access(user_id):
+    c = client()
+    c.table("subscriptions").update({"status": "revoked"}).eq("user_id", user_id).eq("status", "active").execute()
+    c.table("users").update({"trial_ends_at": _now().isoformat()}).eq("id", user_id).execute()
+
+def list_subscribers():
+    """صف واحد لكل مشترك: آخر اشتراك (تاريخه وباقته) وأبعد تاريخ انتهاء."""
+    c = client()
+    subs = (c.table("subscriptions").select("*").eq("status", "active")
+            .order("created_at", desc=True).limit(1000).execute().data or [])
+    if not subs:
+        return []
+    ids = list({s["user_id"] for s in subs})
+    users = {u["id"]: u for u in c.table("users").select("*").in_("id", ids).execute().data or []}
+    plans = {p["id"]: p["name"] for p in c.table("plans").select("*").execute().data or []}
+    rows = {}
+    for s in subs:  # الأحدث أولاً
+        user, end = users.get(s["user_id"]), _parse_iso(s.get("ends_at"))
+        if not user or not end:
+            continue
+        row = rows.setdefault(s["user_id"], {
+            "telegram_id": user["telegram_id"], "username": user.get("username"),
+            "plan": plans.get(s.get("plan_id"), "منحة من الإدارة"),
+            "started": _parse_iso(s.get("created_at")), "ends_at": end,
+        })
+        row["ends_at"] = max(row["ends_at"], end)
+    return sorted(rows.values(), key=lambda r: r["ends_at"])
 
 # ---------- SIGNALS ----------
 def create_signal(symbol, direction, entry, sl, tp1, tp2, engines, engine_summary,
@@ -300,11 +337,7 @@ def approve_payment(payment_id, reviewed_by):
             return False
         try:
             plan = c.table("plans").select("*").eq("id", req["plan_id"]).execute().data[0]
-            ends = (_now() + timedelta(days=plan["duration_days"])).isoformat()
-            c.table("subscriptions").insert({
-                "user_id": req["user_id"], "plan_id": req["plan_id"],
-                "ends_at": ends, "status": "active",
-            }).execute()
+            add_subscription(req["user_id"], plan["duration_days"], req["plan_id"])
         except Exception:
             # فشل إنشاء الاشتراك: أعد الدفعة إلى المعلقة
             c.table("payment_requests").update({"status": "pending"}).eq("id", payment_id).execute()
