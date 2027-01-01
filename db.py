@@ -112,16 +112,21 @@ def find_user(ref):
     return res.data[0] if res.data else None
 
 def add_subscription(user_id, days, plan_id=None):
-    """يضيف المدة بعد ما تبقى من التجربة أو الاشتراك الحالي حتى لا تضيع أيام."""
+    """يبدأ الاشتراك فوراً، مع تمديد اشتراك مدفوع قائم فقط."""
     c = client()
-    res = c.table("users").select("trial_ends_at").eq("id", user_id).execute()
-    trial = _parse_iso(res.data[0].get("trial_ends_at")) if res.data else None
-    base = max([d for d in (_now(), trial, _paid_until(c, user_id)) if d])
+    base = max([d for d in (_now(), _paid_until(c, user_id)) if d])
     ends = base + timedelta(days=days)
-    c.table("subscriptions").insert({
+    res = c.table("subscriptions").insert({
         "user_id": user_id, "plan_id": plan_id,
         "ends_at": ends.isoformat(), "status": "active",
     }).execute()
+    if not res.data:
+        raise RuntimeError("تعذر إنشاء سجل الاشتراك")
+    try:
+        c.table("users").update({"trial_ends_at": _now().isoformat()}).eq("id", user_id).execute()
+    except Exception:
+        c.table("subscriptions").update({"status": "revoked"}).eq("id", res.data[0]["id"]).execute()
+        raise
     return ends
 
 def revoke_access(user_id):

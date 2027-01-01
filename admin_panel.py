@@ -72,9 +72,11 @@ def handle(cmd, words, chat_id, send):
         grant(words, chat_id, send)
     elif cmd == "admins":
         members = roles.staff()
+        backup = roles.backup_owner_id()
         send(chat_id, "🛡 المشرفون:\n" + ("\n".join(members) or "لا يوجد")
-             + "\n\n/addadmin رقم\n/removeadmin رقم\n/setowner رقم", md=False)
-    elif cmd in ("revoke", "addadmin", "removeadmin", "setowner"):
+             + f"\n\n👑 المالك الاحتياطي: {backup or 'غير معيّن'}"
+             + "\n\n/addadmin رقم\n/removeadmin رقم\n/setbackup رقم\n/setowner رقم", md=False)
+    elif cmd in ("revoke", "addadmin", "removeadmin", "setowner", "setbackup"):
         if len(words) < 2:
             send(chat_id, f"📝 الصيغة: /{cmd} الرقم_أو_@الاسم", md=False)
             return True
@@ -95,6 +97,10 @@ def handle(cmd, words, chat_id, send):
         elif cmd == "removeadmin":
             roles.set_staff(target, False)
             send(chat_id, f"✅ أزيل الإشراف عن {target}", md=False)
+        elif cmd == "setbackup":
+            roles.set_backup_owner(target)
+            send(chat_id, f"✅ تم تعيين {target} مالكاً احتياطياً. لا يمكنه استعادة الملكية إلا برمز الاسترداد.", md=False)
+            send(target, "🛡 تم تعيينك مالكاً احتياطياً. استخدم /recover مع رمز الاسترداد فقط عند تعذر وصول المالك.", md=False)
         elif [w.lower() for w in words[2:]] != ["confirm"]:
             send(chat_id, f"⚠️ ستفقد ملكية البوت. للتأكيد أرسل:\n/setowner {target} confirm", md=False)
         else:

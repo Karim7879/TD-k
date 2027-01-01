@@ -18,7 +18,7 @@ PENDING_TTL_MIN = 30
 # متاحة للمالك والمشرفين
 STAFF_COMMANDS = ("subscribers", "stats", "signals", "users", "pending", "approve", "reject")
 # للمالك وحده
-OWNER_COMMANDS = ("broadcast", "grant", "revoke", "addadmin", "removeadmin", "admins", "setowner")
+OWNER_COMMANDS = ("broadcast", "grant", "revoke", "addadmin", "removeadmin", "admins", "setowner", "setbackup")
 
 PAYMENT_METHODS = {
     "trc20": {"label": "USDT (TRC20)", "emoji": "💵", "address": lambda: USDT_TRC20},
@@ -69,7 +69,8 @@ def setup_staff_menus():
     ]
     extra = [
         ("login", "🔓 فتح لوحة الإدارة"), ("logout", "🔒 قفل اللوحة"), ("grant", "🎁 منح أيام"),
-        ("revoke", "⛔ سحب اشتراك"), ("admins", "🛡 المشرفون"), ("broadcast", "📢 إذاعة"),
+        ("revoke", "⛔ سحب اشتراك"), ("admins", "🛡 المشرفون"),
+        ("setbackup", "🛟 تعيين مالك احتياطي"), ("broadcast", "📢 إذاعة"),
     ]
     menus = [(uid, base) for uid in roles.staff()]
     try:
@@ -678,6 +679,9 @@ def staff_gate(chat_id, owner_only=False):
     if not owner and (owner_only or not roles.is_staff(chat_id)):
         send(chat_id, "❌ هذا الأمر متاح للإدارة فقط.")
         return False
+    if owner and not OWNER_PIN:
+        send(chat_id, "🔒 لوحة المالك معطلة حتى تعيين OWNER_PIN في إعدادات الأسرار.", md=False)
+        return False
     if owner and not roles.is_unlocked(chat_id):
         send(chat_id, "🔒 اللوحة مقفلة. أرسل: /login كلمة_السر", md=False)
         return False
@@ -810,7 +814,7 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
             return
         args = raw.split()  # تحفظ حالة أحرف @username
         if admin_panel.handle(cmd, args, chat_id, send):
-            if cmd in ("addadmin", "removeadmin", "setowner"):
+            if cmd in ("addadmin", "removeadmin", "setowner", "setbackup"):
                 for uid in args[1:2]:
                     if not roles.is_staff(uid) and not roles.is_owner(uid):
                         reset_menu(uid)

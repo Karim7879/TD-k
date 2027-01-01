@@ -33,6 +33,18 @@ def owner_id():
     rows = client().table("users").select("telegram_id").eq("is_owner", True).limit(1).execute().data
     return rows[0]["telegram_id"] if rows else ""
 
+def backup_owner_id():
+    backup = _read("backup_owner") or {}
+    if backup.get("env") == str(ADMIN_ID):
+        return str(backup.get("id") or "")
+    return ""
+
+def is_backup_owner(uid):
+    try:
+        return str(uid) == backup_owner_id()
+    except Exception as e:
+        print("is_backup_owner:", e)
+        return False
 
 def is_owner(uid):
     try:
@@ -81,7 +93,7 @@ def _fail(uid):
 
 def is_unlocked(uid):
     if not OWNER_PIN:
-        return True
+        return False
     try:
         session = _read(f"session_{uid}") or {}
         # تغيير OWNER_PIN يلغي كل الجلسات القديمة
@@ -114,6 +126,7 @@ def transfer(new_id):
     new_id = str(new_id)
     old_id = owner_id()
     save_json("owner_override", {"id": new_id, "env": str(ADMIN_ID)})
+    save_json("backup_owner", {})
     save_json("staff_list", [])
     logout(old_id)
     logout(new_id)
@@ -122,6 +135,11 @@ def transfer(new_id):
     c.table("users").update({"is_owner": True}).eq("telegram_id", new_id).execute()
     return old_id
 
+def set_backup_owner(new_id):
+    new_id = str(new_id)
+    if not new_id.isdigit() or new_id == owner_id():
+        raise ValueError("المالك الاحتياطي يجب أن يكون مستخدماً آخر برقم تيليغرام صالح")
+    save_json("backup_owner", {"id": new_id, "env": str(ADMIN_ID)})
 
 def recover(uid, code):
     """يعيد: (الحالة، المالك السابق) والحالة: ok | wrong | blocked. كل رمز يُستعمل مرة واحدة."""
@@ -129,7 +147,10 @@ def recover(uid, code):
         return "blocked", None
     digest = hashlib.sha256(RECOVERY_CODE.encode()).hexdigest()
     used = _read("recovery_used") or []
-    if len(RECOVERY_CODE) < MIN_RECOVERY_LEN or digest in used or not _same(code, RECOVERY_CODE):
+    backup = backup_owner_id()
+    if ((backup and str(uid) != backup)
+            or len(RECOVERY_CODE) < MIN_RECOVERY_LEN
+            or digest in used or not _same(code, RECOVERY_CODE)):
         _fail(uid)
         return "wrong", None
     old_id = transfer(uid)
