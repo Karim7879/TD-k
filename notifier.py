@@ -26,16 +26,48 @@ def _fmt(symbol, value, decimals=None):
 def send(text, chat_id=None):
     if not TELEGRAM_BOT_TOKEN:
         return False, "no token"
-    target = chat_id or TELEGRAM_CHAT_ID
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    try:
-        r = requests.post(url, json={"chat_id": target, "text": text, "parse_mode": "Markdown"}, timeout=15)
-        if r.status_code == 200:
-            return True, "ok"
-        r2 = requests.post(url, json={"chat_id": target, "text": text}, timeout=15)
-        return (r2.status_code == 200, "ok no-md" if r2.status_code == 200 else f"fail {r2.status_code}")
-    except Exception as e:
-        return False, str(e)
+    if chat_id is not None:
+        targets = [str(chat_id)]
+    else:
+        targets = {str(TELEGRAM_CHAT_ID)} if TELEGRAM_CHAT_ID else set()
+        try:
+            import db
+            from roles import owner_id, staff
+
+            for user in db.list_users_with_access(limit=1000):
+                if user["access_type"] in ("paid", "trial"):
+                    targets.add(str(user["telegram_id"]))
+            owner = owner_id()
+            if owner:
+                targets.add(str(owner))
+            targets.update(str(uid) for uid in staff())
+        except Exception as e:
+            print("notification recipients lookup failed:", e)
+        targets = sorted(targets)
+    if not targets:
+        return False, "no recipients"
+
+    delivered = 0
+    failures = []
+    for target in targets:
+        try:
+            payload = {"chat_id": target, "text": text, "parse_mode": "Markdown"}
+            response = requests.post(url, json=payload, timeout=15)
+            if response.status_code != 200:
+                payload.pop("parse_mode")
+                response = requests.post(url, json=payload, timeout=15)
+            if response.status_code == 200:
+                delivered += 1
+            else:
+                failures.append(f"{target}: HTTP {response.status_code}")
+        except Exception as e:
+            failures.append(f"{target}: {e}")
+    if failures:
+        print("Telegram notification delivery failures:", "; ".join(failures))
+    if delivered:
+        return True, f"delivered {delivered}/{len(targets)}"
+    return False, "; ".join(failures) or "delivery failed"
 
 def _engines_brief(engines, direction):
     if not engines:

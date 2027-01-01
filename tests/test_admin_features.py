@@ -4,6 +4,7 @@ import db
 import roles
 import bot_listener
 import admin_panel
+import notifier
 
 
 class Result:
@@ -252,6 +253,43 @@ def test_user_details_labels_backup_owner_before_staff(monkeypatch):
     admin_panel.user_details(10, "42", lambda *args, **kwargs: sent.append((args, kwargs)))
 
     assert "مالك احتياطي (استرداد فقط)" in sent[0][0][1]
+
+
+def test_monitor_notifications_fan_out_to_active_users(monkeypatch):
+    class Response:
+        status_code = 200
+
+    sent_to = []
+    monkeypatch.setattr(notifier, "TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(notifier, "TELEGRAM_CHAT_ID", "100")
+    monkeypatch.setattr(db, "list_users_with_access", lambda limit: [
+        {"telegram_id": "100", "access_type": "paid"},
+        {"telegram_id": "200", "access_type": "trial"},
+        {"telegram_id": "300", "access_type": "expired"},
+    ])
+    monkeypatch.setattr(roles, "owner_id", lambda: "100")
+    monkeypatch.setattr(roles, "staff", lambda: ["400"])
+    monkeypatch.setattr(notifier.requests, "post",
+                        lambda _url, json, timeout: sent_to.append(json["chat_id"]) or Response())
+
+    ok, detail = notifier.send("signal")
+
+    assert ok
+    assert set(sent_to) == {"100", "200", "400"}
+    assert detail == "delivered 3/3"
+
+
+def test_explicit_notification_target_does_not_broadcast(monkeypatch):
+    class Response:
+        status_code = 200
+
+    sent_to = []
+    monkeypatch.setattr(notifier, "TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(notifier.requests, "post",
+                        lambda _url, json, timeout: sent_to.append(json["chat_id"]) or Response())
+
+    assert notifier.send("private", chat_id="555")[0]
+    assert sent_to == ["555"]
 
 
 def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):
