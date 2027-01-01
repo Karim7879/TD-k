@@ -27,6 +27,9 @@ PAYMENT_METHODS = {
 
 _admin_action_pending = {}
 _ADMIN_BUTTONS = {
+    "🏠 البداية": "start",
+    "⚙️ حالة الحساب": "status",
+    "📈 الأسواق": "markets",
     "👥 المشتركون": "subscribers",
     "⏳ الدفعات المعلقة": "pending",
     "🧾 المستخدمون": "users",
@@ -42,6 +45,7 @@ _ADMIN_BUTTONS = {
     "🛟 تعيين مالك احتياطي": "setbackup",
     "👑 نقل الملكية": "setowner",
     "📢 إذاعة": "broadcast",
+    "🙈 إخفاء القائمة": "hide_keyboard",
 }
 
 
@@ -713,17 +717,20 @@ def staff_gate(chat_id, owner_only=False):
 
 def _admin_keyboard(owner):
     rows = [
+        ["🏠 البداية", "⚙️ حالة الحساب"],
         ["👥 المشتركون", "⏳ الدفعات المعلقة"],
-        ["🧾 المستخدمون", "🎯 الإشارات", "📊 الإحصائيات"],
+        ["🧾 المستخدمون", "🎯 الإشارات"],
+        ["📊 الإحصائيات", "📈 الأسواق"],
     ]
     if owner:
         rows.extend([
             ["🔓 فتح لوحة المالك", "🔒 قفل لوحة المالك"],
             ["🎁 منح اشتراك", "⛔ سحب اشتراك"],
-            ["🛡 المشرفون", "➕ تعيين مشرف", "➖ إزالة مشرف"],
-            ["🛟 تعيين مالك احتياطي", "👑 نقل الملكية"],
-            ["📢 إذاعة"],
+            ["🛡 المشرفون", "➕ تعيين مشرف"],
+            ["➖ إزالة مشرف", "🛟 تعيين مالك احتياطي"],
+            ["👑 نقل الملكية", "📢 إذاعة"],
         ])
+    rows.append(["🙈 إخفاء القائمة"])
     return rows
 
 
@@ -769,6 +776,10 @@ def _handle_admin_text(raw, chat_id, username, message_id):
     action = _ADMIN_BUTTONS.get(raw.strip())
     if not action:
         return False
+    if action == "hide_keyboard":
+        send(chat_id, "تم إخفاء القائمة. أرسل /start لإظهارها مرة أخرى.",
+             remove_keyboard=True, md=False)
+        return True
     if action in ("login", "grant", "revoke", "addadmin", "removeadmin",
                   "setbackup", "setowner", "broadcast"):
         if action == "login" and not OWNER_PIN:

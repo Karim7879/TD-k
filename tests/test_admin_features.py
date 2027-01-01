@@ -158,6 +158,14 @@ def test_arabic_admin_button_runs_subscribers_action(monkeypatch):
     assert seen == ["/subscribers"]
 
 
+def test_admin_keyboard_keeps_home_button_in_first_row():
+    rows = bot_listener._admin_keyboard(owner=True)
+
+    assert rows[0][0] == "🏠 البداية"
+    assert bot_listener._ADMIN_BUTTONS[rows[0][0]] == "start"
+    assert all(len(row) <= 2 for row in rows)
+
+
 def test_arabic_owner_transfer_button_asks_for_confirmation(monkeypatch):
     seen = []
     sent = []
