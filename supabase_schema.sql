@@ -38,10 +38,13 @@ create table if not exists payment_requests (
   plan_id bigint references plans(id),
   amount_usdt numeric(10,2),
   tx_hash text,
+  method text default 'usdt_trc20',
   status text default 'pending',
   reviewed_by bigint references users(id),
   created_at timestamptz default now()
 );
+alter table payment_requests
+  add column if not exists method text default 'usdt_trc20';
 
 -- ============ SIGNALS ============
 create table if not exists signals (
