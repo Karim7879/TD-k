@@ -45,6 +45,19 @@ def alert_new_news():
     if ok:
         set_meta("news_seen", json.dumps((seen + [n["title"] for n in fresh])[-100:], ensure_ascii=False))
 
+def news_mood_line():
+    """مشاعر السوق تجاه الذهب من آخر الأخبار المحللة."""
+    from news_engine import get_news_summary
+    summary = get_news_summary()
+    digest = summary.get("digest", [])
+    if not digest:
+        return None
+    avg = summary.get("avg", 0.0)
+    mood = "إيجابي 🟢" if avg > 0.15 else "سلبي 🔴" if avg < -0.15 else "محايد ⚪"
+    up, down = len(summary.get("bullish", [])), len(summary.get("bearish", []))
+    return (f"🧭 مشاعر الأخبار تجاه الذهب: {mood} ({avg * 100:+.0f})\n"
+            f"إيجابية {up} | سلبية {down} | محايدة {len(digest) - up - down}")
+
 _last_error = {}
 
 def alert_error(where, error_name):
@@ -257,9 +270,14 @@ def run_once():
             alert_error(f"المراقبة {sym}", type(e).__name__)
             safe("حفظ اللقطة", save_snapshot, sym, meta, error=type(e).__name__)
     safe("نبض النظام", save_json, "heartbeat", {"time": datetime.now(timezone.utc).isoformat(), "errors": errors})
-    pulse_lines.append("━━━━━━━━━━━━━━━━")
-    pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
     if pulse_due():
+        if not market_hours_open():
+            pulse_lines.append("🔒 السوق مغلق، في انتظار الافتتاح")
+        mood = safe("مشاعر الأخبار", news_mood_line)
+        if mood:
+            pulse_lines.append(mood)
+        pulse_lines.append("━━━━━━━━━━━━━━━━")
+        pulse_lines.append("ℹ️ لا إشارة إلا عند تقييم ≥ 70/100")
         ok, _ = send("\n".join(pulse_lines))
         if ok:
             set_meta("last_pulse_sent", datetime.now(timezone.utc).isoformat())
