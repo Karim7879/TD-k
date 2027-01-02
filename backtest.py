@@ -1,82 +1,91 @@
-# backtest.py — Backtest على بيانات تاريخية (نسخة مستقلة عن data_engine)
+# backtest.py — اختبار تاريخي بمحرك القرار الحي (الإجماع + التقييم 70) لكل الرموز
 import pandas as pd
 import yfinance as yf
-from technical_engine import analyze_timeframe, add_indicators
+import consensus_engine
+import scoring_engine
+from config import SYMBOLS, SIGNAL_EXPIRY_HOURS
 from db import save_backtest
+from market_hours import market_hours_open
 
-SYMBOL = "GC=F"
+# لا توجد أخبار تاريخية: تُحسب محايدة، والبيانات تُعتبر حديثة
+consensus_engine.get_pair_news = lambda symbol: {"avg": 0.0, "count": 0, "bullish": [], "bearish": []}
+consensus_engine.fetch_calendar = lambda: []
+consensus_engine.blackout = lambda events: None
+scoring_engine._data_quality = lambda data, meta: (5.0, [])
 
-def _load(period, interval):
-    df = yf.download(SYMBOL, period=period, interval=interval, progress=False,
+COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
+
+def _load(ticker, period, interval):
+    df = yf.download(ticker, period=period, interval=interval, progress=False,
                      auto_adjust=False, threads=False)
     if df is None or df.empty:
         return pd.DataFrame()
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    return df[["Open", "High", "Low", "Close", "Volume"]].dropna().sort_index()
+    df = df[COLUMNS].dropna()
+    df.index = pd.to_datetime(df.index)
+    if df.index.tz is not None:
+        df.index = df.index.tz_convert("UTC").tz_localize(None)
+    return df.sort_index()
 
-def _simulate_trade(df, start, direction, entry, sl, tp1, tp2, max_bars=50):
+def _simulate(path, direction, entry, plan):
+    """نفس قواعد التتبع: بعد الهدف الأول يصبح الوقف سعر الدخول."""
     side = 1 if direction == "buy" else -1
-    end = min(start + max_bars, len(df) - 1)
-    tp1_hit = False
-    for i in range(start + 1, end + 1):
-        high, low = float(df["High"].iloc[i]), float(df["Low"].iloc[i])
+    sl, tp1, tp2 = plan["stop_loss"], plan["take_profit_1"], plan["take_profit_2"]
+    pnl = lambda price: side * (price - entry) / entry * 100
+    reached = False
+    for when, row in path.iterrows():
+        low, high = float(row["Low"]), float(row["High"])
         worst, best = (low, high) if side == 1 else (high, low)
-        if side * (worst - sl) <= 0:
-            return "sl_hit", i, -abs(entry - sl) / entry * 100
+        if reached and side * (worst - entry) <= 0:
+            return "breakeven", when, 0.0
+        if not reached and side * (worst - sl) <= 0:
+            return "sl_hit", when, pnl(sl)
         if side * (best - tp2) >= 0:
-            return "tp2_hit", i, abs(tp2 - entry) / entry * 100
-        if side * (best - tp1) >= 0:
-            tp1_hit = True
-    if tp1_hit:
-        return "tp1_only", end, abs(tp1 - entry) / entry * 100
-    # منتهية: تُحسب بسعر الإغلاق الفعلي
-    return "expired", end, side * (float(df["Close"].iloc[end]) - entry) / entry * 100
+            return "tp2_hit", when, pnl(tp2)
+        reached = reached or side * (best - tp1) >= 0
+    return "expired", path.index[-1], pnl(float(path["Close"].iloc[-1]))
 
-def run_backtest(period="6mo", interval="60m", step_bars=4):
-    print(f"[Backtest] Fetching {period} {interval}...")
-    df = _load(period, interval)
-    if len(df) < 200:
-        print("❌ بيانات غير كافية")
-        return None
-    print(f"[Backtest] Loaded {len(df)} candles")
-    df = add_indicators(df.copy())
+def backtest_symbol(symbol):
+    cfg = SYMBOLS[symbol]
+    d1 = _load(cfg["yf"], "2y", "1d")
+    h1 = _load(cfg["yf"], "6mo", "60m")
+    m15 = _load(cfg["yf"], "60d", "15m")
+    if d1.empty or h1.empty or m15.empty:
+        print(f"{symbol}: ❌ تعذر تحميل البيانات")
+        return []
+    trades, busy_until = [], m15.index[0]
+    # آخر مدة الصلاحية تُترك حتى تكتمل كل صفقة
+    last = m15.index[-1] - pd.Timedelta(hours=SIGNAL_EXPIRY_HOURS)
+    for bar in h1.index[(h1.index >= m15.index[0]) & (h1.index <= last)]:
+        now = bar + pd.Timedelta(hours=1)  # القرار بعد إغلاق الشمعة
+        if now <= busy_until or not market_hours_open(now.tz_localize("UTC").to_pydatetime(), cfg["kind"]):
+            continue
+        hours = h1[h1.index <= bar].tail(600)
+        data = {
+            "1d": d1[d1.index < now.normalize()].tail(252),
+            "4h": hours.resample("4h").agg({"Open": "first", "High": "max", "Low": "min",
+                                            "Close": "last", "Volume": "sum"}).dropna(),
+            "1h": hours,
+            "15m": m15[m15.index < now].tail(500),
+        }
+        price = float(hours["Close"].iloc[-1])
+        meta = {"kind": cfg["kind"], "decimals": cfg["decimals"], "live_price": price}
+        res = consensus_engine.evaluate(data, meta, symbol=symbol)
+        if not res.get("ok") or res["decision"] == "wait":
+            continue
+        path = m15[(m15.index >= now) & (m15.index < now + pd.Timedelta(hours=SIGNAL_EXPIRY_HOURS))]
+        if path.empty:
+            continue
+        result, busy_until, pnl = _simulate(path, res["decision"], price, res["plan"])
+        trades.append({"symbol": symbol, "date": str(now)[:16], "direction": res["decision"],
+                       "result": result, "pnl_pct": round(pnl, 3)})
+    return trades
 
-    results, busy_until, errors = [], 0, 0
-    for i in range(100, len(df) - 50, step_bars):
-        if i <= busy_until:  # صفقة واحدة مفتوحة في كل مرة
-            continue
-        try:
-            res = analyze_timeframe(df.iloc[:i + 1].copy())
-        except Exception as e:
-            if not errors:
-                print("analyze error:", repr(e))
-            errors += 1
-            continue
-        if not res or abs(res["score"]) < 25:
-            continue
-        direction = "buy" if res["score"] > 0 else "sell"
-        side = 1 if direction == "buy" else -1
-        entry, atr = float(df["Close"].iloc[i]), float(df["ATR"].iloc[i])
-        if not atr > 0:
-            continue
-        dist = 1.5 * atr
-        sl, tp1, tp2 = entry - side * dist, entry + side * 2 * dist, entry + side * 3 * dist
-        result, busy_until, pnl = _simulate_trade(df, i, direction, entry, sl, tp1, tp2)
-        results.append({"date": str(df.index[i])[:16], "direction": direction,
-                        "entry": entry, "result": result, "pnl_pct": pnl})
-
-    if not results:
-        print(f"❌ لا توجد نتائج (أخطاء: {errors})")
-        return None
-
-    count = lambda name: sum(1 for r in results if r["result"] == name)
+def summarize(trades):
+    pnls = [t["pnl_pct"] for t in trades]
+    count = lambda name: sum(t["result"] == name for t in trades)
     wins, losses = count("tp2_hit"), count("sl_hit")
-    tp1_only, expired = count("tp1_only"), count("expired")
-    pnls = [r["pnl_pct"] for r in results]
-    total = len(pnls)
-    win_rate = sum(1 for p in pnls if p > 0) / total * 100
-    avg_pnl = sum(pnls) / total
     cumulative = peak = max_dd = 0.0
     for p in pnls:
         cumulative += p
@@ -84,28 +93,38 @@ def run_backtest(period="6mo", interval="60m", step_bars=4):
         max_dd = max(max_dd, peak - cumulative)
     gain = sum(p for p in pnls if p > 0)
     loss = -sum(p for p in pnls if p < 0)
-    profit_factor = gain / loss if loss else 999.9
+    return {
+        "total": len(trades), "wins": wins, "losses": losses,
+        "breakeven": count("breakeven"), "expired": count("expired"),
+        "win_rate": round(wins / (wins + losses) * 100, 1) if wins + losses else 0.0,
+        "avg_pnl": round(sum(pnls) / len(pnls), 3) if pnls else 0.0,
+        "max_dd": round(max_dd, 2),
+        "profit_factor": round(gain / loss, 2) if loss else 0.0,
+    }
 
-    print("\n=== نتائج Backtest ===")
-    print(f"الإشارات: {total} | TP2: {wins} | وقف: {losses} | TP1 فقط: {tp1_only} | منتهية: {expired}")
-    print(f"نسبة الصفقات الرابحة: {win_rate:.1f}%")
-    print(f"متوسط الحركة: {avg_pnl:+.2f}%")
-    print(f"أقصى تراجع: -{max_dd:.2f}%")
-    print(f"Profit Factor: {profit_factor:.2f}")
-
-    summary = {"total": total, "wins": wins, "losses": losses, "tp1_only": tp1_only,
-               "expired": expired, "win_rate": round(win_rate, 1), "avg_pnl": round(avg_pnl, 2),
-               "max_dd": round(max_dd, 2), "profit_factor": round(profit_factor, 2)}
-    try:
-        save_backtest(
-            period_start=str(df.index[100])[:10], period_end=str(df.index[-1])[:10],
-            total=total, wins=wins, losses=losses, expired=expired + tp1_only,
-            win_rate=win_rate, avg_pnl=avg_pnl, max_dd=max_dd,
-            profit_factor=profit_factor, details={"summary": summary, "sample": results[:20]},
-        )
-    except Exception as e:
-        print("save_backtest:", e)
-    return summary
+def run_backtest():
+    trades = []
+    per_symbol = {}
+    for symbol in SYMBOLS:
+        found = backtest_symbol(symbol)
+        trades += found
+        per_symbol[symbol] = summarize(found)
+        print(symbol, per_symbol[symbol])
+    if not trades:
+        print("لا توجد إشارات بلغت 70 في هذه الفترة")
+        return None
+    trades.sort(key=lambda t: t["date"])
+    total = summarize(trades)
+    print("=== المجموع (قبل السبريد، دون أخبار) ===", total)
+    save_backtest(
+        period_start=trades[0]["date"][:10], period_end=trades[-1]["date"][:10],
+        total=total["total"], wins=total["wins"], losses=total["losses"],
+        expired=total["expired"] + total["breakeven"], win_rate=total["win_rate"],
+        avg_pnl=total["avg_pnl"], max_dd=total["max_dd"],
+        profit_factor=total["profit_factor"],
+        details={"summary": total, "symbols": per_symbol, "sample": trades[-20:]},
+    )
+    return total
 
 if __name__ == "__main__":
     run_backtest()
