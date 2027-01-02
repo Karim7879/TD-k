@@ -57,7 +57,7 @@ def test_recovery_target_before_stop(env):
 
 def test_recovery_tp1_then_stop(env):
     env["signals"] = [signal()]
-    assert run(env, c=candles((1.1000, 1.1060), (1.0940, 1.1000))) == "sl_hit"
+    assert run(env, c=candles((1.1000, 1.1060), (1.0940, 1.1000))) == "expired"  # خروج عند الدخول
     assert len(env["sent"]) == 2
 
 def test_expired_ignores_late_price(env):
