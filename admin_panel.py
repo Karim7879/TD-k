@@ -1,5 +1,6 @@
 # admin_panel.py — لوحة المالك: المشتركون، المنح، السحب، المشرفون، نقل الملكية
-from datetime import timedelta, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 import db
 import roles
@@ -10,6 +11,8 @@ MAX_GRANT_DAYS = 3650
 
 
 def _date(d):
+    if isinstance(d, str):  # تاريخ التجربة يأتي من القاعدة كنص
+        d = datetime.fromisoformat(d.replace("Z", "+00:00"))
     return d.astimezone(TZ_ALG).strftime("%Y-%m-%d") if d else "-"
 
 
@@ -64,6 +67,7 @@ def _find(ref, chat_id, send):
         send(chat_id, "⚠️ المستخدم غير موجود. يجب أن يضغط /start أولاً", md=False)
     return user
 
+
 def user_list(chat_id, send, page=0):
     rows = db.list_users_with_access(limit=500)
     if not rows:
@@ -78,13 +82,16 @@ def user_list(chat_id, send, page=0):
     owner_id = roles.owner_id()
     staff_ids = set(roles.staff())
     backup_id = roles.backup_owner_id()
+    names = Counter(u.get("username") for u in rows)
     for user in page_rows:
-        state = {"paid": "💎 مشترك", "trial": "🎁 تجربة", "expired": "⏳ منتهٍ"}[user["access_type"]]
-        role = (" 👑" if str(user["telegram_id"]) == owner_id else
-                " 🛟" if str(user["telegram_id"]) == backup_id else
-                " 🛡" if str(user["telegram_id"]) in staff_ids else "")
-        label = f"{state}{role} | {user.get('username') or user['telegram_id']}"
-        buttons.append([{"text": label[:60], "callback_data": f"u_{user['telegram_id']}"}])
+        uid = str(user["telegram_id"])
+        role = ("👑 " if uid == owner_id else
+                "🛟 " if uid == backup_id else
+                "🛡 " if uid in staff_ids else "")
+        name = user.get("username") or uid
+        if user.get("username") and names[name] > 1:  # حسابان بنفس الاسم المخزن
+            name = f"{name} (…{uid[-4:]})"
+        buttons.append([{"text": f"{role}{name}"[:60], "callback_data": f"u_{uid}"}])
     nav = []
     if start:
         nav.append({"text": "⬅️ السابق", "callback_data": f"up_{page - 1}"})
@@ -102,44 +109,58 @@ def user_list(chat_id, send, page=0):
 
 
 def user_details(chat_id, telegram_id, send):
+    # telegram_id قد يكون "123" أو "123_grant" (قائمة مدة المنح)
+    telegram_id, _, view = str(telegram_id).partition("_")
     user = db.get_user_with_access(telegram_id)
     if not user:
         send(chat_id, "⚠️ المستخدم غير موجود.", md=False)
         return
-    state_text = {"paid": "اشتراك نشط", "trial": "تجربة مجانية", "expired": "منتهٍ"}[user["access_type"]]
-    end = _date(user.get("ends_at"))
-    started = _date(user.get("started"))
     owner_id = roles.owner_id()
-    staff_ids = set(roles.staff())
-    backup_id = roles.backup_owner_id()
-    role = ("المالك" if str(telegram_id) == owner_id else
-            "مالك احتياطي (استرداد فقط)" if str(telegram_id) == backup_id else
-            "مشرف" if str(telegram_id) in staff_ids else "مستخدم")
+    is_owner_viewer = str(chat_id) == owner_id
+
+    if view == "grant" and is_owner_viewer:
+        send(chat_id, f"🎁 اختر مدة الاشتراك للمستخدم {telegram_id}:", inline=[
+            [{"text": "30 يوم", "callback_data": f"ua_g30_{telegram_id}"},
+             {"text": "90 يوم", "callback_data": f"ua_g90_{telegram_id}"}],
+            [{"text": "⬅️ رجوع", "callback_data": f"u_{telegram_id}"}],
+        ], md=False)
+        return
+
+    is_staff = telegram_id in set(roles.staff())
+    role = ("المالك" if telegram_id == owner_id else
+            "مالك احتياطي (استرداد فقط)" if telegram_id == roles.backup_owner_id() else
+            "مشرف" if is_staff else "مستخدم")
+    state_text = {"paid": "💎 مشترك", "trial": "🎁 فترة تجريبية",
+                  "expired": "⏳ منتهٍ"}[user["access_type"]]
     remaining = db.days_left(user["ends_at"]) if user.get("ends_at") else 0
-    text = (
-        f"👤 المستخدم: {user.get('username') or 'بدون اسم'}\n"
-        f"🆔 الرقم: {telegram_id}\n"
-        f"🛡 الصلاحية: {role}\n"
-        f"💳 الحالة: {state_text}\n"
-        f"📦 الباقة: {user.get('plan') or '-'}\n"
-        f"📅 البداية: {started}\n"
-        f"🏁 الانتهاء: {end}\n"
-        f"⏳ المتبقي: {remaining} يوم"
-    )
-    buttons = [[{"text": "⬅️ رجوع للمستخدمين", "callback_data": "up_0"}]]
-    if roles.is_owner(chat_id) and str(telegram_id) != roles.owner_id():
-        buttons[0:0] = [
-            [{"text": "🎁 منح 30 يوم", "callback_data": f"ua_g30_{telegram_id}"},
-             {"text": "🎁 منح 90 يوم", "callback_data": f"ua_g90_{telegram_id}"}],
-            [{"text": "⛔ سحب الاشتراك", "callback_data": f"ua_revoke_{telegram_id}"}],
+    username = (user.get("username") or "").replace("`", "")
+    lines = [
+        f"👤 اسم المستخدم: `@{username}`" if username else "👤 اسم المستخدم: لا يوجد",
+        f"🆔 الرقم: `{telegram_id}`",
+        f"🛡 الصلاحية: {role}",
+    ]
+    if telegram_id == owner_id:
+        lines.append("💳 الحالة: وصول دائم")
+    else:
+        lines += [
+            f"💳 الحالة: {state_text}",
+            f"📦 الباقة: {user.get('plan') or '-'}",
+            f"📅 تاريخ الاشتراك: {_date(user.get('started'))}",
+            f"🏁 ينتهي: {_date(user.get('ends_at'))}",
+            f"⏳ المتبقي: {remaining} يوم",
         ]
-        if roles.is_staff(telegram_id):
-            buttons.append([{"text": "➖ إزالة المشرف", "callback_data": f"ua_staffoff_{telegram_id}"}])
-        else:
-            buttons.append([{"text": "🛡 تعيين مشرف", "callback_data": f"ua_staffon_{telegram_id}"}])
-        buttons.append([{"text": "👑 تعيين مالك رئيسي", "callback_data": f"ua_ownerconfirm_{telegram_id}"}])
-        buttons.append([{"text": "🛟 تعيين مالك احتياطي", "callback_data": f"ua_backup_{telegram_id}"}])
-    send(chat_id, text, inline=buttons, md=False)
+
+    buttons = []
+    if is_owner_viewer and telegram_id != owner_id:
+        buttons = [
+            [{"text": "🎁 منح اشتراك", "callback_data": f"u_{telegram_id}_grant"}],
+            [{"text": "⛔ سحب الاشتراك", "callback_data": f"ua_revoke_{telegram_id}"}],
+            [{"text": "➖ إزالة المشرف", "callback_data": f"ua_staffoff_{telegram_id}"} if is_staff else
+             {"text": "🛡 تعيين مشرف", "callback_data": f"ua_staffon_{telegram_id}"}],
+            [{"text": "🛟 تعيين مالك احتياطي", "callback_data": f"ua_backup_{telegram_id}"}],
+        ]
+    buttons.append([{"text": "⬅️ رجوع إلى قائمة المستخدمين", "callback_data": "up_0"}])
+    send(chat_id, "\n".join(lines), inline=buttons, md=True)
 
 
 def handle(cmd, words, chat_id, send):
