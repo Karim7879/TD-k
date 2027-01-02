@@ -1,7 +1,9 @@
 # bot_listener.py — أوامر البوت والدفع ولوحة الإدارة
 import json
+import threading
 import time
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import admin_panel
 import roles
@@ -25,13 +27,32 @@ PAYMENT_METHODS = {
     "btc":   {"label": "Bitcoin (BTC)", "emoji": "₿",  "address": lambda: BTC_ADDRESS},
 }
 
+_local = threading.local()
+# خيط واحد للأوامر البطيئة حتى لا توقف استقبال الأزرار
+_slow_pool = ThreadPoolExecutor(max_workers=1)
+
 def now_alg():
     return datetime.now(TZ_ALG)
+
+def _http():
+    """جلسة لكل خيط لإعادة استخدام الاتصال بتيليغرام."""
+    if not hasattr(_local, "session"):
+        _local.session = requests.Session()
+    return _local.session
+
+def _run_slow(chat_id, func, *args):
+    def job():
+        try:
+            func(*args)
+        except Exception as e:
+            print("slow command error:", e)
+            send(chat_id, "❌ تعذر تنفيذ الأمر، حاول بعد قليل.", md=False)
+    _slow_pool.submit(job)
 
 def _api(method, payload):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
     try:
-        r = requests.post(url, json=payload, timeout=20)
+        r = _http().post(url, json=payload, timeout=20)
         res = r.json()
         if not res.get("ok"):
             print(f"API warning ({method}): {res}")
@@ -643,6 +664,11 @@ def cmd_markets(chat_id):
     lines += ["━━━━━━━━━━━━━━━━", "ℹ️ لا إشارة إلا عند تقييم ≥ 70/100"]
     send(chat_id, "\n".join(lines))
 
+def cmd_news(chat_id):
+    send(chat_id, "⏳ جاري جلب الأخبار...")
+    from news_engine import build_news_message
+    send(chat_id, build_news_message())
+
 # ================== المعالج الرئيسي ==================
 def handle_security(cmd, words, raw, chat_id, message_id):
     """أوامر القفل والاسترجاع. تعيد True إذا عالجت الأمر."""
@@ -865,28 +891,26 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
         return
 
     if cmd == "price":
-        cmd_price(chat_id, words[1].upper() if len(words) >= 2 else "XAUUSD")
+        _run_slow(chat_id, cmd_price, chat_id, words[1].upper() if len(words) >= 2 else "XAUUSD")
         return
 
     if cmd == "news":
-        send(chat_id, "⏳ جاري جلب الأخبار...")
-        from news_engine import build_news_message
-        send(chat_id, build_news_message())
+        _run_slow(chat_id, cmd_news, chat_id)
         return
 
     if cmd == "scan":
         if len(words) >= 2:
             sym = words[1].upper()
             if sym in SYMBOLS:
-                run_scan(chat_id, sym)
+                _run_slow(chat_id, run_scan, chat_id, sym)
             else:
                 send(chat_id, f"⚠️ الرمز غير مدعوم. المتاح: {', '.join(SYMBOLS.keys())}")
         else:
-            cmd_scan_all(chat_id)
+            _run_slow(chat_id, cmd_scan_all, chat_id)
         return
 
     if cmd == "markets":
-        cmd_markets(chat_id)
+        _run_slow(chat_id, cmd_markets, chat_id)
         return
 
     if cmd == "signals":
@@ -915,24 +939,6 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
              f"🏆 رابحة: {st['wins']} | 🛑 خاسرة: {st['losses']} | ⏳ منتهية: {st['expired']}\n"
              f"📈 نسبة النجاح: *{st['win_rate']}%*\n"
              f"💰 متوسط الحركة: {st['avg_pnl']:+.2f}%")
-        return
-
-    if cmd == "users":
-        try:
-            from db import client
-            c = client()
-            res = c.table("users").select("*").order("created_at", desc=True).limit(50).execute()
-            rows = res.data or []
-            if not rows:
-                send(chat_id, "👥 لا يوجد مستخدمون.")
-                return
-            lines = ["👥 *المستخدمون:*", "━━━━━━━━━━━━━━━━"]
-            for u in rows:
-                role = "👑" if u.get("is_owner") else "👤"
-                lines.append(f"{role} `{u['telegram_id']}` | @{u.get('username') or '-'}")
-            send(chat_id, "\n".join(lines))
-        except Exception as e:
-            send(chat_id, f"❌ {e}")
         return
 
     if cmd == "pending":
@@ -1095,7 +1101,7 @@ def listen():
             params = {"timeout": 10}
             if last_id > 0:
                 params["offset"] = last_id + 1
-            r = requests.get(url, params=params, timeout=15)
+            r = _http().get(url, params=params, timeout=15)
             data = r.json()
             if not data.get("ok"):
                 time.sleep(3)
@@ -1123,7 +1129,6 @@ def listen():
                     handle_callback(cb)
                 except Exception as e:
                     print("callback error:", e)
-        time.sleep(0.5)
     # تأكيد آخر التحديثات حتى لا تُنفذ مرتين بعد إعادة التشغيل
     if last_id:
         _api("getUpdates", {"offset": last_id + 1, "timeout": 0})
