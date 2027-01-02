@@ -6,6 +6,9 @@ on:
     - cron: "0 */4 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   monitor:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7,22,37,52 * * * *'

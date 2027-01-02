@@ -12,6 +12,7 @@ from technical_engine import add_indicators
 from db import get_recent_closed_signals, get_stats, client
 from store import get_open_signals
 from config import DEFAULT_BALANCE, DEFAULT_RISK_PCT, SYMBOLS
+from health import collect_health
 
 st.set_page_config(page_title="TD-K Premium | Live", layout="wide", page_icon="🥇")
 
@@ -56,10 +57,14 @@ if meta.get("live_price"):
     c3.caption(f"📡 {meta['source']}")
     c4.caption(f"😨/🤑 F&G: {meta['fear_greed']} | DXY: {meta['dxy_change_5d']:+.2f}% | 🌐 {meta['session']}")
 
-with st.spinner("تشغيل محرك الإجماع..."):
+with st.spinner("تقييم البيانات والقرار عبر Gate..."):
     res = evaluate(data, meta, balance, risk_pct)
 
 if res.get("ok"):
+    gate_status = res.get("gate", {})
+    if not gate_status.get("accepted", False):
+        for reason in gate_status.get("reasons", []):
+            st.warning(reason["message"])
     d = res["decision"]
     if d == "buy":
         st.success(f"## 🟢 قرار حي: شراء — الثقة {res['confidence']:.0f}%")
@@ -69,6 +74,27 @@ if res.get("ok"):
         st.info("## ⚪ انتظار — لا يوجد إجماع كافٍ")
     st.progress(float(min(1.0, max(0.0, (res["total"] + 100) / 200))))
     st.caption(f"النتيجة: {res['total']:+.0f}/100 | اتفاق شراء {res['bull_weight']*100:.0f}% — بيع {res['bear_weight']*100:.0f}%")
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_health(res, meta):
+    return collect_health(res, meta)
+
+health = cached_health(res, meta)
+with st.expander("🩺 صحة النظام — Supabase / Telegram / النبضة", expanded=False):
+    h1, h2, h3, h4 = st.columns(4)
+    h1.metric("Supabase", "✅ متصل" if health["supabase"] else "❌ غير متصل")
+    h2.metric("Telegram", "✅ متصل" if health["telegram"]["ok"] else f"❌ {health['telegram']['detail']}")
+    hb = health["heartbeat"]
+    h3.metric("نبضة المراقبة", f"{hb['age_minutes']:.0f} دقيقة" if hb["age_minutes"] is not None else "—")
+    h4.metric("آخر تحديث بيانات", str(health["last_update"] or "—")[:19])
+    if health["problems"]:
+        st.error("⚠️ " + "\n".join(health["problems"]))
+    else:
+        st.success("✅ جميع الخدمات سليمة")
+    st.caption(f"Gate: `{health['last_gate'].get('reason_code')}` | مقبول: {health['last_gate'].get('accepted')}")
+    if health["engines"]:
+        st.dataframe(pd.DataFrame(health["engines"]), hide_index=True, use_container_width=True)
+    st.caption(f"آخر تحديث حقيقي: {health['last_update'] or 'غير متاح'}")
 
 # ===== Live Candlestick Chart =====
 st.subheader(f"📈 الشارت الحي — {tf_view}")
@@ -189,4 +215,4 @@ if res.get("ok"):
         for h in sent.get("bearish", [])[:5]:
             st.write(f"- [{h['source']}] {h['title']}")
 
-st.caption(f"⚠️ تحليل آلي — ليست نصيحة مالية. آخر تحديث: {datetime.now().strftime('%H:%M:%S')}")
+st.caption(f"⚠️ تحليل آلي — ليست نصيحة مالية | آخر تحديث بيانات: {health['last_update'] or 'غير متاح'} | {datetime.now().strftime('%H:%M:%S')}")

@@ -53,6 +53,7 @@ def grant(words, chat_id, send):
     user = _find(words[1], chat_id, send)
     if user:
         ends = db.add_subscription(user["id"], int(words[2]))
+        db.audit_action(chat_id, "grant", "users", str(user["id"]), {"days": int(words[2])})
         send(chat_id, f"✅ تم منح {words[2]} يوم إلى {user['telegram_id']} حتى {_date(ends)}", md=False)
         send(user["telegram_id"], f"🎁 منحتك الإدارة {words[2]} يوم. ينتهي اشتراكك في {_date(ends)}", md=False)
 
@@ -69,7 +70,9 @@ def user_list(chat_id, send, page=0):
         send(chat_id, "👥 لا يوجد مستخدمون مسجلون.", md=False)
         return
     page_size = 10
-    start = max(0, page) * page_size
+    page_count = (len(rows) + page_size - 1) // page_size
+    page = min(max(0, page), page_count - 1)
+    start = page * page_size
     page_rows = rows[start:start + page_size]
     buttons = []
     owner_id = roles.owner_id()
@@ -89,7 +92,12 @@ def user_list(chat_id, send, page=0):
         nav.append({"text": "التالي ➡️", "callback_data": f"up_{page + 1}"})
     if nav:
         buttons.append(nav)
-    send(chat_id, f"👥 المستخدمون ({start + 1}-{min(start + page_size, len(rows))} من {len(rows)})\nاختر مستخدمًا لعرض تفاصيله وإجراءاته:",
+    counts = {state: sum(user["access_type"] == state for user in rows)
+              for state in ("paid", "trial", "expired")}
+    summary = (f"💎 نشط: {counts['paid']} | 🎁 تجربة: {counts['trial']} | "
+               f"⏳ منتهٍ: {counts['expired']}")
+    send(chat_id, f"👥 المستخدمون ({start + 1}-{min(start + page_size, len(rows))} من {len(rows)})\n"
+         f"{summary}\nاختر مستخدمًا لعرض تفاصيله وإجراءاته:",
          inline=buttons, md=False)
 
 
@@ -161,6 +169,7 @@ def handle(cmd, words, chat_id, send):
             send(chat_id, "⚠️ لا يمكن تنفيذ هذا على حساب المالك.")
         elif cmd == "revoke":
             db.revoke_access(user["id"])
+            db.audit_action(chat_id, "revoke", "users", str(user["id"]))
             send(chat_id, f"⛔ تم سحب اشتراك {target}", md=False)
         elif cmd == "addadmin":
             roles.set_staff(target, True)

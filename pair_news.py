@@ -54,13 +54,27 @@ def _rate(news):
             print(f"AI pairs [{model}]:", type(e).__name__)
     return None
 
+def _fresh(items):
+    now = time.time()
+    return [n for n in (items or [])
+            if n.get("age_h", 0) <= ne.MAX_AGE_H
+            and (n.get("ts") is None or n["ts"] <= now + ne.FUTURE_SKEW_S)]
+
 def _rated_news():
     now = time.time()
     saved = load_json("pair_news_cache")
     # النجاح والفشل يبقيان المدة نفسها: المحاولات الفاشلة تُحسب من الحصة أيضاً
     if saved and now - saved["t"] < CACHE_SECONDS:
-        return saved["items"]
-    items = _rate(ne.fetch_all_news()[:40])
+        items = saved["items"]
+        return None if items is None else _fresh(items)
+    rated = _rate(ne.fetch_all_news()[:40])
+    if rated is None:
+        try:
+            save_json("pair_news_cache", {"t": now, "items": None})
+        except Exception as e:
+            print("pair news cache:", type(e).__name__)
+        return None
+    items = _fresh(rated)
     try:
         save_json("pair_news_cache", {"t": now, "items": items})
     except Exception as e:
@@ -72,9 +86,12 @@ def get_pair_news(symbol):
         return ne.get_news_summary()  # الذهب: التحليل الأصلي
     items = _rated_news()
     avg, digest = pair_score(items or [], symbol)
+    available = items is not None
     return {
         "avg": avg, "count": len(digest), "digest": digest[:6],
-        "reason": f"أخبار {symbol}" if items is not None else "الذكاء الاصطناعي غير متاح: محايد",
+        "reason": f"أخبار {symbol}" if available else "الذكاء الاصطناعي غير متاح: محايد",
+        "mode": "ai" if available else "fallback",
+        "fallback_reason": None if available else "AI غير متاح: محايد للزوج",
         "bullish": [n for n in digest if n["score"] > 0.1][:6],
         "bearish": [n for n in digest if n["score"] < -0.1][:6],
     }

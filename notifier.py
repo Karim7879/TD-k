@@ -85,6 +85,23 @@ def send(text, chat_id=None):
     return False, "; ".join(failures) or "delivery failed"
 
 
+def check_telegram():
+    """فحص صحة البوت (getMe) بدون إرسال أي رسالة."""
+    if not TELEGRAM_BOT_TOKEN:
+        return False, "no token"
+    try:
+        response = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getMe", timeout=10)
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("ok"):
+                return True, data.get("result", {}).get("username", "bot")
+            return False, str(data.get("description", "api error"))[:200]
+        return False, f"HTTP {response.status_code}"
+    except Exception as e:
+        return False, type(e).__name__
+
+
 def _set_chat_commands(chat_id, commands):
     if not TELEGRAM_BOT_TOKEN:
         return False
@@ -213,6 +230,10 @@ def format_sl_hit(symbol, direction, price, pnl_pct, signal_id, decimals=None):
 def format_expired(symbol, direction, signal_id):
     return _event("⏳ *TD-K — انتهت صلاحية إشارة*", symbol, direction, signal_id,
                   [f"📋 السبب: مرور {SIGNAL_EXPIRY_HOURS} ساعة دون تحقيق الهدف"])
+
+def format_cancelled(symbol, direction, signal_id, reason="operator cancelled"):
+    return _event("⚖️ *TD-K — إلغاء إشارة*", symbol, direction, signal_id,
+                  [f"📋 السبب: {reason}"])
 
 def format_rejection(symbol, validation_score, label, breakdown, reject_reason):
     """إشعار داخلي (للأدمن) عند رفض إشارة"""

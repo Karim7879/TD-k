@@ -5,6 +5,13 @@ on:
     - cron: "0 21 * * 4"   # الخميس 21:00 UTC = 22:00 بتوقيت الجزائر
   workflow_dispatch:
 
+concurrency:
+  group: tdk-weekly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   weekly:
     runs-on: ubuntu-22.04

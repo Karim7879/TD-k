@@ -223,7 +223,17 @@ def create_signal(symbol, direction, entry, sl, tp1, tp2, engines, engine_summar
             "smc_data": smc_data, "market_regime": market_regime, "session": session,
         }
         res = c.table("signals").insert(row).execute()
-        return res.data[0]["id"] if res.data else None
+        if not res.data:
+            return None
+        sid = res.data[0]["id"]
+        try:  # حدث الإنشاء جزء من السجل الموحّد
+            c.table("signal_events").insert({
+                "signal_id": sid, "event_type": "created",
+                "price": float(entry), "note": "signal created",
+            }).execute()
+        except Exception as e:
+            print("signal_events created:", e)
+        return sid
     except Exception as e:
         print("create_signal:", e)
         return None
@@ -293,6 +303,39 @@ def get_stats():
         "total": len(closed), "wins": wins, "losses": losses, "expired": expired,
         "win_rate": round(win_rate, 1), "avg_pnl": round(avg_pnl, 2),
     }
+
+# ---------- JOB LOCKS ----------
+def try_acquire_job_lock(key, owner, ttl_seconds=3600):
+    """يقفل مهمة قصيرة عبر SQL (advisory lock + lease). يُستدعى في Maintenance/Backtest."""
+    c = client()
+    if not c:
+        return False
+    try:
+        res = c.rpc("try_job_lock", {
+            "p_key": key, "p_owner": owner, "p_ttl_seconds": int(ttl_seconds),
+        }).execute()
+        return bool(res.data)
+    except Exception as e:
+        print("try_job_lock:", type(e).__name__)
+        return False
+
+
+# ---------- AUDIT ----------
+def audit_action(actor, action, entity="system", entity_id=None, details=None):
+    """سجل تدقيق إداري أفضلية (لا يفشل العملية الأساسية)."""
+    c = client()
+    if not c:
+        return False
+    try:
+        c.table("audit_log").insert({
+            "actor": str(actor), "action": action, "entity": entity,
+            "entity_id": entity_id, "details": details or {},
+        }).execute()
+        return True
+    except Exception as e:
+        print("audit_action:", type(e).__name__)
+        return False
+
 
 # ---------- META ----------
 def get_meta(key):
@@ -393,6 +436,7 @@ def approve_payment(payment_id, reviewed_by):
         try:
             plan = c.table("plans").select("*").eq("id", req["plan_id"]).execute().data[0]
             add_subscription(req["user_id"], plan["duration_days"], req["plan_id"])
+            audit_action(reviewed_by, "payment_approved", "payment_requests", payment_id)
         except Exception:
             # فشل إنشاء الاشتراك: أعد الدفعة إلى المعلقة
             c.table("payment_requests").update({"status": "pending"}).eq("id", payment_id).execute()
@@ -407,7 +451,10 @@ def reject_payment(payment_id, reviewed_by):
     if not c:
         return False
     try:
-        return bool(_claim_payment(c, payment_id, "rejected", reviewed_by))
+        if not _claim_payment(c, payment_id, "rejected", reviewed_by):
+            return False
+        audit_action(reviewed_by, "payment_rejected", "payment_requests", payment_id)
+        return True
     except Exception as e:
         print("reject_payment:", e)
         return False

@@ -97,6 +97,32 @@ def test_approved_subscription_replaces_trial_and_status_reports_paid(monkeypatc
     assert 29 <= status["days_left"] <= 30
 
 
+def test_new_user_receives_a_seven_day_trial(monkeypatch):
+    store = {"users": []}
+    monkeypatch.setattr(db, "client", lambda: FakeClient(store))
+
+    user = db.get_or_create_user(123, "trial_user")
+    remaining = datetime.fromisoformat(user["trial_ends_at"]) - datetime.now(timezone.utc)
+
+    assert user["telegram_id"] == "123"
+    assert timedelta(days=6, hours=23) < remaining <= timedelta(days=7)
+
+
+def test_expired_trial_does_not_grant_access(monkeypatch):
+    store = {
+        "users": [{"id": 7, "telegram_id": "42",
+                   "trial_ends_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}],
+        "subscriptions": [],
+    }
+    monkeypatch.setattr(db, "client", lambda: FakeClient(store))
+    monkeypatch.setattr(db, "is_owner", lambda _: False)
+    monkeypatch.setattr(roles, "is_staff", lambda _: False)
+    monkeypatch.setattr(roles, "is_backup_owner", lambda _: False)
+
+    assert db.subscription_status(42)["type"] == "expired"
+    assert not db.has_active_access(42)
+
+
 def test_payment_approval_creates_paid_access_immediately(monkeypatch):
     now = datetime.now(timezone.utc)
     store = {
@@ -203,6 +229,24 @@ def test_users_panel_includes_subscription_state_and_clickable_user(monkeypatch)
 
     assert sent[0][1]["inline"][0][0]["callback_data"] == "u_42"
     assert db.list_users_with_access()[0]["access_type"] == "paid"
+
+
+def test_users_panel_clamps_invalid_page_and_summarizes_access(monkeypatch):
+    monkeypatch.setattr(admin_panel.db, "list_users_with_access", lambda limit: [
+        {"telegram_id": "42", "username": "alice", "access_type": "trial"},
+        {"telegram_id": "43", "username": "bob", "access_type": "expired"},
+    ])
+    monkeypatch.setattr(admin_panel.roles, "owner_id", lambda: "")
+    monkeypatch.setattr(admin_panel.roles, "backup_owner_id", lambda: "")
+    monkeypatch.setattr(admin_panel.roles, "staff", lambda: [])
+    sent = []
+
+    admin_panel.user_list(10, lambda *args, **kwargs: sent.append((args, kwargs)), page=999)
+
+    text = sent[0][0][1]
+    assert "1-2 من 2" in text
+    assert "نشط: 0" in text and "تجربة: 1" in text and "منتهٍ: 1" in text
+    assert "up_" not in str(sent[0][1].get("inline", []))
 
 
 def test_staff_assignment_callback_refreshes_commands(monkeypatch):
@@ -328,6 +372,21 @@ def test_start_for_expired_user_only_advertises_payment(monkeypatch):
     assert "/subscribe" in sent[0]
     assert "/scan" not in sent[0]
     assert "/markets" not in sent[0]
+
+
+def test_expired_user_cannot_run_market_commands(monkeypatch):
+    sent = []
+    monkeypatch.setattr(db, "get_or_create_user", lambda *args: {})
+    monkeypatch.setattr(db, "has_active_access", lambda _: False)
+    monkeypatch.setattr(bot_listener.roles, "is_owner", lambda _: False)
+    monkeypatch.setattr(bot_listener.roles, "is_staff", lambda _: False)
+    monkeypatch.setattr(bot_listener, "send", lambda _chat_id, text, **kwargs: sent.append(text))
+
+    bot_listener.handle_command("/scan", 42, chat_type="private")
+
+    assert len(sent) == 1
+    assert "انتهت صلاحية حسابك" in sent[0]
+    assert not any("تحليل حي" in message for message in sent)
 
 
 def test_start_command_restores_telegram_menu_without_reply_keyboard(monkeypatch):

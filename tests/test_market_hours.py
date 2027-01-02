@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+import market_hours
 from monitor import market_hours_open, market_is_open
 
 
@@ -21,3 +22,8 @@ def test_stale_data():
     assert market_is_open({"last_candle_1h": "2027-01-05 09:00"}, now)
     assert not market_is_open({"last_candle_1h": "2027-01-05 05:00"}, now)
     assert not market_is_open({}, now)
+
+
+def test_monitor_uses_shared_market_gate():
+    assert market_hours_open is market_hours.market_hours_open
+    assert market_is_open is market_hours.market_is_open

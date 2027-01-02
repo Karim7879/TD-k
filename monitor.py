@@ -4,47 +4,26 @@ import os
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+import db
 from data_engine import get_all_timeframes
-from consensus_engine import evaluate
+import gate
 from notifier import send, format_signal_open, format_system_error
-from tracker import check_signals, flush_outbox, _queue
+from tracker import check_signals, flush_outbox, recover_open_signals, _queue
 from reassess import reassess
 from notifier import sync_user_command_menus
-import data_quality
-from db import create_signal, get_meta, set_meta, client, save_json
+from db import get_meta, set_meta, client, save_json
 from store import get_open_signals, get_recent_closed_signals
 from config import MAX_OPEN_SIGNALS, SYMBOLS
+from market_hours import market_hours_open, market_is_open
+from logging_config import get_logger, setup_logging
+
+log = get_logger("monitor")
 
 TZ = timezone(timedelta(hours=1))
-NY = ZoneInfo("America/New_York")
-HOLIDAYS = {(1, 1), (12, 25)}  # رأس السنة وعيد الميلاد
 MAX_DAILY_LOSSES = 3  # بعدها لا إشارات جديدة حتى الغد (UTC)
 
 def now_alg():
     return datetime.now(TZ)
-
-def market_hours_open(now=None):
-    """مواعيد الفوركس والذهب بتوقيت نيويورك (يراعي التوقيت الصيفي تلقائياً)."""
-    ny = (now or datetime.now(timezone.utc)).astimezone(NY)
-    # يوم التداول يبدأ 17:00 نيويورك من اليوم السابق
-    trade_day = (ny + timedelta(hours=7)).date()
-    if trade_day.weekday() >= 5:  # من إغلاق الجمعة حتى فتح الأحد
-        return False
-    if (trade_day.month, trade_day.day) in HOLIDAYS:
-        return False
-    return ny.hour != 17  # ساعة التسوية اليومية
-
-def market_is_open(meta, now=None):
-    now = now or datetime.now(timezone.utc)
-    if not market_hours_open(now):
-        return False
-    # حماية إضافية: لا إشارة على بيانات قديمة أو مفقودة
-    try:
-        lc = datetime.strptime(meta.get("last_candle_1h", ""), "%Y-%m-%d %H:%M")
-    except (TypeError, ValueError):
-        return False
-    return (now - lc.replace(tzinfo=timezone.utc)).total_seconds() < 180 * 60
 
 def alert_new_news():
     """يرسل الأخبار التي لم تُرسل من قبل فقط."""
@@ -157,18 +136,14 @@ def track_signals(live, symbol, candles=None):
         return type(e).__name__
 
 def process_symbol(symbol, data, meta):
-    if not market_is_open(meta):
-        print(f"⏸️ {symbol}: السوق مغلق")
-        return {"closed": True}
-    data, issues = data_quality.check(data, meta)
-    if issues:
-        reason = "جودة البيانات: " + "، ".join(issues)
-        print(f"⚠️ {symbol}: {reason}")
-        return {"decision": "wait", "reject": reason}
-    res = evaluate(data, meta, symbol=symbol)
+    # Gate هو المصدر الوحيد للقرار: جودة البيانات وساعات السوق داخله
+    res = gate.evaluate(data, meta, symbol=symbol)
     if not res.get("ok"):
         print(f"{symbol} evaluate error: {res.get('error')}")
         return None
+    if not res["gate"]["accepted"]:
+        print(f"{symbol}: rejected — {res['reject']}")
+        return res
     safe(f"إعادة تقييم {symbol}", reassess, symbol, res)  # قبل أن تغير حدود المخاطر القرار
     d = res["decision"]
     vs = res.get("validation_score", 0)
@@ -198,7 +173,7 @@ def process_symbol(symbol, data, meta):
                     "choch": res["smc"].get("choch"),
                     "has_sweep": bool(res["smc"].get("sweep")),
                 }
-                sid = create_signal(
+                sid = db.create_signal(
                     symbol, d,
                     p["entry"], p["stop_loss"],
                     p["take_profit_1"], p["take_profit_2"],
@@ -239,6 +214,7 @@ def save_snapshot(symbol, meta, res=None, error=None):
         "engines": [{k: e[k] for k in ("name", "score", "stance")} for e in res.get("engines", [])],
         "smc": res.get("smc", {}).get("reasons", []),
         "news": res.get("news"),
+        "gate": res.get("gate"),
     }
     save_json(f"snapshot_{symbol}", snap)
 
@@ -246,6 +222,7 @@ def run_once():
     if not client():
         raise SystemExit("❌ Supabase غير مضبوطة: تحقق من SUPABASE_URL و SUPABASE_SERVICE_KEY")
     safe("تحديث أوامر المستخدمين حسب الاشتراك", sync_user_command_menus)
+    safe("استعادة الإشارات بعد إعادة التشغيل", recover_open_signals)
     errors = {}
     pulse_lines = [f"📡 *نبض المراقبة — {now_alg().strftime('%H:%M')}*", "━━━━━━━━━━━━━━━━"]
     for sym in list(SYMBOLS):
@@ -297,6 +274,7 @@ def pulse_due():
         return True
 
 if __name__ == "__main__":
+    setup_logging()
     loop_minutes = int(os.getenv("MONITOR_LOOP_MINUTES", "0"))
     if loop_minutes:
         run_forever(loop_minutes)

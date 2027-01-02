@@ -2,9 +2,9 @@ import pandas as pd
 import streamlit as st
 from data_engine import get_all_timeframes
 from gate import evaluate
-from intelligence import fetch_news, analyze_news, central_bank_stance, fetch_calendar, blackout
+from intelligence import fetch_news, analyze_news, central_bank_stance, fetch_calendar
 from regime import multi_timeframe
-from reasoning import fuse, explain
+from reasoning import explain
 from evaluation import walk_forward
 
 st.set_page_config(page_title="TD-K | الذكاء السوقي", layout="wide")
@@ -24,28 +24,32 @@ news, banks, events = analyze_news(raw), central_bank_stance(raw), fetch_calenda
 mtf = multi_timeframe(data)
 
 eng = {e["key"]: e["score"] for e in res.get("engines", [])}
-tech = [eng[k] for k in ("trend", "momentum", "smc") if k in eng]
-fed = banks["Federal Reserve"]
-parts = [eng.get("macro")]
-if fed["hawkish"] + fed["dovish"]:
-    parts.append(-fed["score"])  # تشدد الفيدرالي سلبي للذهب
-parts = [p for p in parts if p is not None]
-fusion = fuse({"technical": sum(tech) / len(tech) if tech else None,
-               "news": news["score"] if news["scored"] else None,
-               "fundamental": sum(parts) / len(parts) if parts else None},
-              mtf["conflict"], blackout(events))
+gate_status = res.get("gate", {})
+decision = res.get("decision", "wait")
+decision_label = {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}.get(decision, "انتظار")
+engine_scores = {key: eng[key] for key in ("trend", "momentum", "smc", "macro") if key in eng}
+gate_warnings = [item["message"] for item in gate_status.get("reasons", [])]
 
 a, b, c = st.columns(3)
-a.metric("القرار المدمج", {"buy": "شراء", "sell": "بيع", "wait": "انتظار"}[fusion["decision"]])
-b.metric("النتيجة", f"{fusion['score']:+.0f} / 100")
+a.metric("قرار Gate الوحيد", decision_label)
+b.metric("التقييم الصارم", f"{res.get('validation_score', 0):.0f} / 100")
 c.metric("مشاعر الأخبار", f"{news['score']:+.0f}", f"{news['scored']} خبر مصنف", delta_color="off")
-for w in fusion["warnings"]:
-    st.warning(w)
+if not gate_status.get("accepted", False):
+    for warning in gate_warnings or [res.get("reject", "لم يجتز التقييم بوابة القرار")]:
+        st.warning(warning)
+else:
+    st.success("اجتازت البيانات وفحوص السوق Gate.")
 
 t1, t2, t3, t4, t5 = st.tabs(["التحليل", "الأطر والنظام", "الأخبار والبنوك", "التقويم", "تقييم النموذج"])
 with t1:
     if st.button("اشرح القرار"):
-        st.write(explain(fusion))
+        st.write(explain({
+            "decision": decision_label,
+            "score": res.get("total", 0),
+            "inputs": engine_scores,
+            "warnings": gate_warnings,
+        }))
+    st.caption(f"القرار مصدره Gate: {gate_status.get('reason_code', 'غير متاح')}")
 with t2:
     st.dataframe(pd.DataFrame(mtf["frames"]).T, use_container_width=True)
 with t3:

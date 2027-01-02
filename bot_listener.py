@@ -844,6 +844,21 @@ def handle_command(text, chat_id, username="", message_id=None, chat_type="priva
                 setup_staff_menus()
             return
 
+    # ==== إلغاء إشارة من المالك/المشرف ====
+    if cmd == "cancel_signal":
+        if not admin:
+            send(chat_id, "⛔ هذا الأمر متاح للمالك أو المشرف فقط.")
+            return
+        parts = raw.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            from tracker import cancel_signal
+            ok = cancel_signal(parts[1], "operator cancelled from bot")
+            send(chat_id, "✅ تم إلغاء الإشارة وإشعار المتابع." if ok
+                 else "⚠️ لم أجد إشارة مفتوحة بهذا المعرف.")
+        else:
+            send(chat_id, "📝 الصيغة: /cancel_signal <معرف_الإشارة>", md=False)
+        return
+
     # ==== فحص الصلاحية للأوامر التحليلية ====
     if not admin and not has_active_access(chat_id):
         send(chat_id, "⏳ *انتهت صلاحية حسابك*\n/subscribe للتجديد")

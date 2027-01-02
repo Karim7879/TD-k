@@ -8,6 +8,7 @@ from ai import http as requests
 import feedparser
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 from config import AI_PROVIDER, OPENROUTER_API_KEY, OPENROUTER_MODEL, GROQ_API_KEY
+from intelligence import linked_assets
 
 FEEDS = [
     ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
@@ -35,8 +36,32 @@ BEARISH_KW = [
 ]
 CRITICAL_KW = ["fomc", "federal open market committee", "monetary policy", "rate decision"]
 HIGH_KW = ["cpi", "inflation data", "nfp", "non-farm", "gdp", "unemployment", "powell", "lagarde"]
+MAX_AGE_H = 24
+FUTURE_SKEW_S = 300
 
 _NEWS_CACHE = {"t": 0, "res": None}
+
+
+def classify_assets(title):
+    return linked_assets(title)
+
+
+def link_news_to_assets(news_list):
+    out = {}
+    for n in news_list:
+        for asset in n.get("assets") or classify_assets(n["title"]):
+            out.setdefault(asset, []).append(n)
+    return out
+
+
+def _filter_time(ts, now=None):
+    """(ts, age_h, ok) — المستقبل يُستثنى؛ بلا طابع يُعامَل 12 ساعة."""
+    now = now or time.time()
+    if ts is None:
+        return None, 12.0, True
+    if ts > now + FUTURE_SKEW_S:
+        return None, 12.0, False
+    return ts, (now - ts) / 3600, True
 
 def _has(title, words):
     """مطابقة كلمة كاملة: war لا تطابق award."""
@@ -65,11 +90,13 @@ def fetch_all_news(limit_per_feed=6):
             for entry in feedparser.parse(r.content).entries:
                 title = entry.get("title", "").strip()
                 t = entry.get("published_parsed") or entry.get("updated_parsed")
-                age_h = (time.time() - calendar.timegm(t)) / 3600 if t else 12
-                if title and title not in seen and age_h <= 24:
+                ts = calendar.timegm(t) if t else None
+                ts, age_h, ok = _filter_time(ts)
+                if ok and title and title not in seen and age_h <= MAX_AGE_H:
                     seen.add(title)
                     items.append({"source": source, "title": title, "age_h": age_h,
-                                  "link": entry.get("link", "")})
+                                  "ts": ts, "link": entry.get("link", ""),
+                                  "assets": classify_assets(title)})
         except Exception as e:
             print(f"📰 {source}: فشل ({type(e).__name__})")
         items = sorted(items, key=lambda x: x["age_h"])[:limit_per_feed]
@@ -160,11 +187,15 @@ def _linked(name, url):
 def _build_summary():
     news = fetch_all_news()
     if not news:
-        return {"avg": 0.0, "bullish": [], "bearish": [], "digest": [], "count": 0, "reason": "لا توجد أخبار"}
-    digest = _ai_analyze(news)
-    if digest:
+        return {"avg": 0.0, "bullish": [], "bearish": [], "digest": [], "count": 0,
+                "reason": "لا توجد أخبار", "mode": "fallback",
+                "fallback_reason": "لا توجد أخبار", "by_asset": {}, "assets": []}
+    ai_digest = _ai_analyze(news)
+    if ai_digest:
+        digest = ai_digest
         avg = sum(n["score"] for n in digest) / len(digest)
         reason = "تحليل بالذكاء الاصطناعي"
+        mode, fallback_reason = "ai", None
     else:
         scored, avg, reason = _fallback_vader(news)
         digest = []
@@ -172,13 +203,18 @@ def _build_summary():
             title, source = _publisher(n)
             digest.append({"ar": None, "en": title, "title": title, "source": source,
                            "score": n["score"], "age_h": n["age_h"], "origin": n["source"],
-                           "link": n.get("link", "")})
+                           "link": n.get("link", ""), "ts": n.get("ts")})
+        mode, fallback_reason = "fallback", "AI غير متاح: VADER + كلمات مفتاحية"
     for n in digest:
         n["importance"] = _importance(n["title"], n["age_h"], n["origin"])
-        n["source"] = _linked(n["source"], n["link"])
+        n["assets"] = classify_assets(n["title"])
+        n["source"] = _linked(n["source"], n.get("link", ""))
         n["ar"], n["en"] = _clean(n["ar"]), _clean(n["en"])
     return {
-        "avg": avg, "count": len(news), "reason": reason, "digest": digest,
+        "avg": avg, "count": len(news), "reason": reason, "mode": mode,
+        "fallback_reason": fallback_reason, "digest": digest,
+        "by_asset": link_news_to_assets(digest),
+        "assets": sorted(link_news_to_assets(digest).keys()),
         "bullish": [n for n in digest if n["score"] > 0.1],
         "bearish": [n for n in digest if n["score"] < -0.1],
     }

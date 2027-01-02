@@ -16,10 +16,10 @@ An automated system that analyzes **XAUUSD, EURUSD, GBPUSD, and USDJPY**, sends 
 
 ## How Signals Are Generated
 
-1. **Engines:** Multi-timeframe trend (1d, 4h, 1h, 15m), momentum, Smart Money (OB, FVG, BOS, Sweep), and news. A macro engine is added for Gold.
-2. **Pair News:** AI evaluates the impact of each news item on USD, EUR, GBP, and JPY. Its weight in Forex is 15% only when available.
-3. **Consensus:** A score of at least 25 (for Buy) or -25 (for Sell), with 55% weight agreement.
-4. **Strict Validation:** No signal below 70 out of 100.
+1. **Gate:** The single decision entry point checks market hours and candle quality before running any analysis engine. Monitor, bot scans, and dashboard decisions all use its result.
+2. **Engines:** Multi-timeframe trend (1d, 4h, 1h, 15m), momentum, Smart Money (OB, FVG, BOS, Sweep), and news. A macro engine is added for Gold.
+3. **Pair News:** AI evaluates the impact of each news item on USD, EUR, GBP, and JPY. Its weight in Forex is 15% only when available.
+4. **Strict Validation:** No signal below 70 out of 100; Gate rejection reasons are shown rather than replaced by a separate dashboard decision.
 5. **Pause:** Near high-impact US news.
 
 ## Trade Management
@@ -89,7 +89,9 @@ Create an app from the repository, and set `app.py` as the main file.
 | `/news` `/signals` `/stats` | `/broadcast` |
 | `/paid` `/support` `/cancel` | |
 
-Some commands require an active subscription. The free trial is 7 days, and plans are: 15 USDT monthly, 40 for three months, and 130 annually. Payments are reviewed manually.
+Some commands require an active subscription. New users receive a 7-day free trial. Signal notifications are sent only to users with active trial or paid access; when access expires, analytical commands and signal notifications stop while `/subscribe` and `/support` remain available. Plans are: 15 USDT monthly, 40 for three months, and 130 annually. Payments are reviewed manually.
+
+The GitHub Actions schedules are configurable in `.github/workflows/monitor.yml`. The current long-running schedules can exceed GitHub's free monthly runner-minute allowance; using only free plans requires reducing their frequency and/or run duration. GitHub may also delay scheduled jobs.
 
 ## Project Structure
 
@@ -137,3 +139,44 @@ Covers trade lifecycle, recovery, simulated Telegram and database outages, pair 
 - Free price and news sources may fail or lag.
 - Historical backtest is for Gold only, and does not prove future performance.
 - Engine weights have not been proven with sufficient real results.
+
+## S-Class Upgrades (v2.0)
+
+- **Single Gate:** `gate.py` is the only decision entry point. `monitor`, `/scan`, `/markets`, and the dashboard all pass data through market-hours + data-quality checks before any engine runs. Rejections include reason codes/messages and never produce a plan.
+- **Structured decisions:** Gate results expose `gate.accepted`, `gate.reason_code`, `gate.reasons`, and `gate.checked_at`; monitor snapshots store the same metadata.
+- **Data quality:** `data_quality.audit()` returns per-timeframe issues (`missing_candles`, `insufficient_candles`, `stale_candles`, `missing_live_price`, `live_price_gap`) while preserving the old `check()` API.
+- **News assets/time:** Free news is filtered by time (24h in `news_engine`, 48h in `intelligence`), linked to assets (`XAUUSD`, `EURUSD`, `GBPUSD`, `USDJPY`, `USD`, `EUR`, `GBP`, `JPY`), scored per horizon (`1h`, `4h`, `1d`), and exposed with `mode: ai|fallback` and `fallback_reason` when AI is unavailable.
+- **Unified signal log:** `db.create_signal` writes a `created` event; transitions write TP1/TP2/SL/expired/cancelled events. `store.cancel_signal` / `tracker.cancel_signal` support cancellation with idempotent notifications. `signal_events` has a unique `(signal_id, event_type)` index.
+- **Recovery:** `tracker.recover_open_signals` re-tracks open signals after restart using live prices; `monitor.run_once` calls it at startup. The outbox prevents duplicate messages and retries failed sends.
+- **Database/security:** `supabase_schema.sql` + `migrations/001..003` add `audit_log`, an audit trigger, dedupe of existing open signals, unique open-slot and event indexes, RLS with no public policies, and `job_locks` / `try_job_lock`. Secrets remain only in GitHub Secrets / Streamlit Secrets / ENV (`.env.example` provided).
+- **Health/UI:** `health.py` aggregates Supabase, Telegram (`getMe`), heartbeat, last gate, engines, and real update time. Streamlit shows a health panel and gate warnings; maintenance adds schema/Telegram checks, structured JSON logs, and a maintenance job lock.
+- **Reliability:** All workflows use concurrency groups (`cancel-in-progress: false`) and read-only permissions; maintenance/backtest cannot overlap unexpectedly. Free-tier notes are below.
+
+### Arabic summary
+
+أصبح `gate.py` هو المصدر الوحيد للقرار، وكل الفروع (المراقب، بوت تيليغرام، لوحة Streamlit) تمر عبر فحوصات السوق وجودة البيانات. الأخبار المجانية مرتبطة بالأصول ومرشّحة زمنياً، مع وضع احتياطي بدون AI. سجل الإشارات موحّد يشمل الإنشاء/TP1/TP2/SL/الإلغاء وينعكس تلقائياً بعد إعادة التشغيل. أُضيف سجل تدقيق وفهارس منع تكرار وRLS محصّن، وترحيلات آمنة. لوحة Streamlit تعرض صحة Supabase/Telegram/النبضة وآخر تحديث حقيقي، والبوت يتوقف عن الإشعارات والتحليل عند انتهاء التجربة/الاشتراك مع إبقاء `/subscribe` و`/support` متاحين.
+
+## Free-Tier Compatibility
+
+| Service | Free-plan note |
+|---|---|
+| GitHub Actions | Public repos get free standard runner minutes. For private repos, the 2,000-minute/month quota is small for 24/7 loops: reduce cron frequency/loop duration or run on a always-on host. Scheduled jobs may be delayed/queued. |
+| Streamlit Community Cloud | Free apps sleep after inactivity and have resource limits; keep `app.py` lightweight and cache data/health with `ttl`. Secrets belong in Streamlit Secrets, not the repo. |
+| Supabase Free | 2 projects, limited database/storage/MAU. Keep `system_meta`/outbox compact, use indexes, and avoid large backfills in scheduled jobs. Migrations are idempotent. |
+| Telegram | Bot API is free; respect rate limits. Notifications fan out to active paid/trial users only; expired/new users receive no analytical broadcasts. |
+
+## Migrations
+
+Fresh install: run `supabase_schema.sql` in Supabase SQL Editor. Existing installs: run `migrations/001_audit_log.sql`, `002_signal_integrity.sql`, `003_job_locks.sql` in order (all idempotent). The migration cancels duplicate open signals (keeping the oldest), de-duplicates events, then creates the unique indexes. Back up before applying the dedupe step.
+
+## Additional Bot Command
+
+- `/cancel_signal <id>` — owner/staff only; cancels an open/tp1_hit signal, logs `cancelled`, and sends one notification.
+
+## New Tests
+
+The suite now covers Gate rejection before consensus, monitor acceptance/rejection routing, tracker cancel/duplicate/recovery, news time filtering/asset linking/fallback, expired-user notification exclusion, health aggregation, and schema/index invariants. Run:
+
+```bash
+python -m pytest -q
+```

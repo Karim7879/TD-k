@@ -4,6 +4,13 @@ on:
   push:
   workflow_dispatch:
 
+concurrency:
+  group: tdk-tests
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-22.04

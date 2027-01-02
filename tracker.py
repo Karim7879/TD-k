@@ -2,8 +2,11 @@
 import traceback
 from datetime import datetime, timezone, timedelta
 import store
-from notifier import send, format_tp1_hit, format_tp2_hit, format_sl_hit, format_expired
+from notifier import send, format_tp1_hit, format_tp2_hit, format_sl_hit, format_expired, format_cancelled
 from config import SIGNAL_EXPIRY_HOURS, SYMBOLS
+from logging_config import get_logger
+
+log = get_logger("tracker")
 
 def _parse_time(value):
     try:
@@ -24,7 +27,10 @@ def _price_path(candles, created, deadline, live):
         yield live, live
 
 def _queue(message):
+    """Outbox بمنع تكرار نفس الرسالة (مثلاً بعد إعادة محاولة غير ناجحة)."""
     items = store.load_outbox()
+    if any(item == message for item in items):
+        return
     items.append(message)
     store.save_outbox(items[-200:])
 
@@ -80,6 +86,51 @@ def _track_one(s, symbol, live, candles):
 
     if deadline and datetime.now(timezone.utc) >= deadline:
         move("expired", live, "انتهت المدة", format_expired(symbol, d, sid))
+
+def cancel_signal(signal_id, reason="operator cancelled"):
+    """إلغاء إشارة مفتوحة مع تسجيل الحدث وإشعار تيليغرام (مرة واحدة)."""
+    sid = str(signal_id)
+    for s in store.get_open_signals():
+        if str(s["id"]) != sid:
+            continue
+        if not store.transition_signal(s, "cancelled", float(s["entry"]), reason):
+            return False
+        _queue(format_cancelled(s["symbol"], s["direction"], s["id"], reason))
+        flush_outbox()
+        log.info("signal.cancelled", extra={"event": "signal.cancelled", "signal_id": sid,
+                                            "reason": reason})
+        return True
+    return False
+
+
+def recover_open_signals(live_by_symbol=None):
+    """استعادة بعد إعادة تشغيل: تتتبع كل إشارة مفتوحة بسعرها الحي."""
+    from data_engine import get_all_timeframes
+    live_by_symbol = live_by_symbol or {}
+    symbols = sorted({s.get("symbol", "XAUUSD") for s in store.get_open_signals()})
+    recovered = 0
+    for sym in symbols:
+        live = live_by_symbol.get(sym)
+        if not live:
+            try:
+                _, meta = get_all_timeframes(sym)
+                live = meta.get("live_price")
+            except Exception as e:
+                log.warning("recovery.price_unavailable", extra={"event": "recovery.price_unavailable",
+                                                                 "symbol": sym,
+                                                                 "reason": type(e).__name__})
+                continue
+        if not live:
+            continue
+        try:
+            check_signals(live, sym)
+            recovered += 1
+        except Exception as e:
+            log.error("recovery.symbol_failed", extra={"event": "recovery.symbol_failed",
+                                                       "symbol": sym,
+                                                       "reason": type(e).__name__})
+    return recovered
+
 
 def check_signals(live_price, symbol="XAUUSD", candles=None):
     """خطأ في صفقة لا يمنع تتبع البقية؛ يُرفع ملخص الأخطاء في النهاية."""

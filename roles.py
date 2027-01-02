@@ -71,6 +71,12 @@ def set_staff(uid, enabled):
     if enabled:
         members.append(str(uid))
     save_json("staff_list", members)
+    try:
+        from db import audit_action
+        audit_action(ADMIN_ID or "system", "staff_set", "roles", str(uid),
+                     {"enabled": bool(enabled)})
+    except Exception:
+        pass
 
 
 # ---------- قفل لوحة المالك ----------
@@ -130,6 +136,12 @@ def transfer(new_id):
     save_json("staff_list", [])
     logout(old_id)
     logout(new_id)
+    try:
+        from db import audit_action
+        audit_action(ADMIN_ID or "system", "ownership_transfer", "users", new_id,
+                     {"old_owner": old_id})
+    except Exception:
+        pass
     c = client()
     c.table("users").update({"is_owner": False}).eq("is_owner", True).execute()
     c.table("users").update({"is_owner": True}).eq("telegram_id", new_id).execute()
@@ -140,6 +152,11 @@ def set_backup_owner(new_id):
     if not new_id.isdigit() or new_id == owner_id():
         raise ValueError("المالك الاحتياطي يجب أن يكون مستخدماً آخر برقم تيليغرام صالح")
     save_json("backup_owner", {"id": new_id, "env": str(ADMIN_ID)})
+    try:
+        from db import audit_action
+        audit_action(ADMIN_ID or "system", "backup_owner_set", "roles", new_id)
+    except Exception:
+        pass
 
 def recover(uid, code):
     """يعيد: (الحالة، المالك السابق) والحالة: ok | wrong | blocked. كل رمز يُستعمل مرة واحدة."""

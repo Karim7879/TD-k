@@ -3,6 +3,13 @@ name: Build TD-K Android APK
 on:
   workflow_dispatch:
 
+concurrency:
+  group: tdk-apk
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04

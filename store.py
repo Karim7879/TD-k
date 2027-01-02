@@ -4,13 +4,44 @@ from datetime import datetime, timezone
 from db import client
 
 OPEN_STATES = ["open", "tp1_hit"]
-CLOSED_STATES = ["tp2_hit", "sl_hit", "expired"]
+CLOSED_STATES = ["tp2_hit", "sl_hit", "expired", "cancelled"]
 
 def _db():
     c = client()
     if not c:
         raise RuntimeError("Supabase غير متصلة")
     return c
+
+def get_signal_events(signal_id):
+    res = (_db().table("signal_events").select("*").eq("signal_id", signal_id)
+           .order("created_at", desc=False).execute())
+    return res.data or []
+
+def cancel_signal(signal_id, note="cancelled by operator"):
+    """يُلغى إشارة ما زالت مفتوحة؛ التكرار محمي بتحديث الحالة الحالية فقط."""
+    c = _db()
+    row = c.table("signals").select("*").eq("id", signal_id).execute()
+    if not row.data:
+        return False
+    sig = row.data[0]
+    if sig["state"] not in OPEN_STATES:
+        return False
+    side = 1 if sig["direction"] == "buy" else -1
+    entry = float(sig["entry"])
+    upd = {"state": "cancelled", "state_changed_at": _now(), "closed_at": _now(),
+           "final_pnl_pct": 0}
+    res = (c.table("signals").update(upd)
+           .eq("id", signal_id).eq("state", sig["state"]).execute())
+    if not res.data:
+        return False
+    try:
+        c.table("signal_events").insert({
+            "signal_id": signal_id, "event_type": "cancelled",
+            "price": entry, "note": note,
+        }).execute()
+    except Exception as e:
+        print("signal_events cancelled:", e)
+    return True
 
 def _now():
     return datetime.now(timezone.utc).isoformat()

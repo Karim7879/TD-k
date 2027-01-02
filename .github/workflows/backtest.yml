@@ -3,6 +3,13 @@ name: TD-K Backtest
 on:
   workflow_dispatch:
 
+concurrency:
+  group: tdk-backtest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   backtest:
     runs-on: ubuntu-22.04
