@@ -26,6 +26,21 @@ def _price_path(candles, created, deadline, live):
     if deadline is None or datetime.now(timezone.utc) < deadline:
         yield live, live
 
+def _gold_spot_candles(live):
+    """شموع 15 دقيقة للذهب الفوري لاسترجاع ما فات؛ تُهمل إن لم تطابق السعر والوقت."""
+    from data_engine import _fetch_biquote
+    df = _fetch_biquote("15m", 500)
+    if df.empty:
+        return None
+    if df.index.tz is not None:
+        df.index = df.index.tz_convert("UTC").tz_localize(None)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    age = (now - df.index[-1]).total_seconds() / 60
+    if not -1 <= age <= 30 or abs(float(df["Close"].iloc[-1]) - live) / live > 0.003:
+        log.warning("gold.candles_rejected")
+        return None
+    return df
+
 def _queue(message):
     """Outbox بمنع تكرار نفس الرسالة (مثلاً بعد إعادة محاولة غير ناجحة)."""
     items = store.load_outbox()
@@ -68,10 +83,29 @@ def _track_one(s, symbol, live, candles):
     created = _parse_time(s.get("created_at"))
     deadline = created + timedelta(hours=SIGNAL_EXPIRY_HOURS) if created else None
 
-    for low, high in _price_path(candles, created, deadline, live):
+    # بعد الهدف الأول لا تُفحص إلا الأسعار التي جاءت بعده،
+    # وإلا حُسبت حركة ما قبل الهدف عند سعر الدخول خروجاً
+    start = created
+    if s["state"] == "tp1_hit":
+        changed = _parse_time(s.get("state_changed_at"))
+        if changed and created:
+            start = max(created, changed)
+        else:
+            candles = None
+
+    for low, high in _price_path(candles, start, deadline, live):
         worst, best = (low, high) if side == 1 else (high, low)
+        # بعد الهدف الأول يصبح الوقف هو سعر الدخول
+        if s["state"] == "tp1_hit" and side * (worst - entry) <= 0:
+            # تُسجل "expired" بنتيجة 0% فلا تُحسب ربحاً ولا خسارة
+            move("expired", entry, "خروج عند سعر الدخول بعد الهدف الأول",
+                 f"⚖️ *TD-K — رجع السعر إلى الدخول*\n"
+                 f"📊 {symbol} | 🆔 #{sid}\n"
+                 f"تحقق الهدف الأول ثم عاد السعر إلى {entry:.{dec}f}.\n"
+                 f"أُغلقت المتابعة دون خسارة. أغلق ما تبقى من الصفقة.")
+            return
         # إذا لُمس الوقف والهدف في نفس الشمعة نفترض الوقف (الأسوأ)
-        if side * (worst - sl) <= 0:
+        if s["state"] == "open" and side * (worst - sl) <= 0:
             move("sl_hit", sl, f"وقف عند {sl:.{dec}f}",
                  format_sl_hit(symbol, d, sl, pnl(sl), sid))
             return
@@ -81,7 +115,8 @@ def _track_one(s, symbol, live, candles):
             return
         if side * (best - tp1) >= 0 and s["state"] == "open":
             if not move("tp1_hit", tp1, f"الهدف الأول {tp1:.{dec}f}",
-                        format_tp1_hit(symbol, d, tp1, pnl(tp1), sid)):
+                        format_tp1_hit(symbol, d, tp1, pnl(tp1), sid)
+                        + f"\n\n🔒 انقل وقف الخسارة إلى سعر الدخول: {entry:.{dec}f}"):
                 return
 
     if deadline and datetime.now(timezone.utc) >= deadline:
@@ -104,16 +139,18 @@ def cancel_signal(signal_id, reason="operator cancelled"):
 
 
 def recover_open_signals(live_by_symbol=None):
-    """استعادة بعد إعادة تشغيل: تتتبع كل إشارة مفتوحة بسعرها الحي."""
+    """استعادة بعد إعادة تشغيل: تتتبع كل إشارة مفتوحة بشموعها وسعرها الحي."""
     from data_engine import get_all_timeframes
     live_by_symbol = live_by_symbol or {}
     symbols = sorted({s.get("symbol", "XAUUSD") for s in store.get_open_signals()})
     recovered = 0
     for sym in symbols:
         live = live_by_symbol.get(sym)
+        candles = None
         if not live:
             try:
-                _, meta = get_all_timeframes(sym)
+                data, meta = get_all_timeframes(sym)
+                candles = data.get("15m")
                 live = meta.get("live_price")
             except Exception as e:
                 log.warning("recovery.price_unavailable", extra={"event": "recovery.price_unavailable",
@@ -123,7 +160,7 @@ def recover_open_signals(live_by_symbol=None):
         if not live:
             continue
         try:
-            check_signals(live, sym)
+            check_signals(live, sym, candles)
             recovered += 1
         except Exception as e:
             log.error("recovery.symbol_failed", extra={"event": "recovery.symbol_failed",
@@ -138,6 +175,8 @@ def check_signals(live_price, symbol="XAUUSD", candles=None):
         return
     if SYMBOLS.get(symbol, {}).get("kind", "gold") == "gold":
         candles = None  # شموع الذهب عقود آجلة تختلف عن السعر الفوري
+        if any(s.get("symbol", "XAUUSD") == symbol for s in store.get_open_signals()):
+            candles = _gold_spot_candles(live_price)
     failed = []
     for s in store.get_open_signals():
         if s.get("symbol", "XAUUSD") != symbol:
